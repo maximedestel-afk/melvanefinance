@@ -20,6 +20,7 @@ interface CommSharingRow {
 
 interface PropertyOption {
   reference: string;
+  extraVrplatformReferences: string[];
   bonusEciPercent: number | null;
 }
 
@@ -72,10 +73,18 @@ function SortHeader({
 export function CommSharingTable({ properties }: { properties: PropertyOption[] }) {
   const currentYear = new Date().getFullYear();
   const years = Array.from({ length: 3 }, (_, i) => currentYear - 1 + i);
-  const bonusEciByReference = useMemo(
-    () => new Map(properties.map((p) => [p.reference.trim().toLowerCase(), p.bonusEciPercent])),
-    [properties]
-  );
+  // Un bien peut regrouper plusieurs listings VRPlatform (référence
+  // principale + extraVrplatformReferences) — le Bonus ECI % est configuré
+  // une seule fois, sur le bien (référence principale), donc chaque alias
+  // doit s'y résoudre avant la recherche dans bonusEciByReference.
+  const bonusEciByReference = useMemo(() => {
+    const map = new Map<string, number | null>();
+    for (const p of properties) {
+      map.set(p.reference.trim().toLowerCase(), p.bonusEciPercent);
+      for (const alias of p.extraVrplatformReferences) map.set(alias.trim().toLowerCase(), p.bonusEciPercent);
+    }
+    return map;
+  }, [properties]);
   const [year, setYear] = useState(currentYear);
   const [month, setMonth] = useState(new Date().getMonth() + 1);
   const [search, setSearch] = useState("");
