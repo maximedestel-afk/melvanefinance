@@ -2859,6 +2859,50 @@ async function getRecordedCleaningExpenseDescriptions(listingIds: string[], date
   return descriptions;
 }
 
+interface VrPlatformReservationSearchResult {
+  confirmationCode: string | null;
+  listing?: { name: string | null } | null;
+}
+interface VrPlatformReservationSearchResponse {
+  data: VrPlatformReservationSearchResult[];
+  pagination: { page: number; totalPage: number };
+}
+
+// Nombre de recherches /reservations?search=... en parallèle pour résoudre
+// le flat réel de chaque ligne ECI (une recherche par réservation).
+const ECI_FLAT_RESOLUTION_CONCURRENCY = 8;
+
+/** Résout le nom du listing VRPlatform réellement rattaché à chaque code
+ * de réservation (confirmationCode) — utilisé par l'export ECI
+ * (CommSharingTable.tsx) pour remplacer le "flat" saisi à la main dans
+ * Monday.com (colonne dropdown, parfois mal renseignée) par le vrai bien
+ * de la réservation, quand celle-ci est trouvée côté VRPlatform. */
+export async function resolveListingNamesByConfirmationCode(confirmationCodes: string[]): Promise<Map<string, string>> {
+  const resolved = new Map<string, string>();
+  const codes = Array.from(new Set(confirmationCodes.filter((c) => c.trim() !== "")));
+  let index = 0;
+  async function worker() {
+    for (;;) {
+      const i = index++;
+      if (i >= codes.length) return;
+      const code = codes[i];
+      try {
+        const res = await vrPlatformFetch<VrPlatformReservationSearchResponse>("/reservations", {
+          search: code,
+          limit: "10",
+          page: "1",
+        });
+        const match = res.data.find((r) => r.confirmationCode === code);
+        if (match?.listing?.name) resolved.set(code, match.listing.name);
+      } catch {
+        // Dégradation silencieuse — voir le commentaire sur getAccountIdByName.
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(ECI_FLAT_RESOLUTION_CONCURRENCY, codes.length) }, worker));
+  return resolved;
+}
+
 const EARLY_CHECKINS_ACCOUNT_ID = "3b21c65d-3025-4b7f-a3be-bafea11851c0";
 
 /** Descriptions des écritures déjà postées sur le compte "Early Check-ins"

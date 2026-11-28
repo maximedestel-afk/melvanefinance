@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getCurrentProfile } from "@/lib/queries";
 import { commSharingBoardLabel, getCommSharingRows, isMondayConfigured } from "@/lib/monday";
-import { getRecordedEarlyCheckinDescriptions, isVrPlatformConfigured } from "@/lib/vrplatform";
+import { getRecordedEarlyCheckinDescriptions, isVrPlatformConfigured, resolveListingNamesByConfirmationCode } from "@/lib/vrplatform";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -36,16 +36,31 @@ export async function GET(request: Request) {
     // silencieuse si VRPlatform n'est pas configuré ou indisponible,
     // puisque c'est un recoupement en plus, pas la donnée principale.
     let alreadyRecordedDescriptions: string[] = [];
+    let resolvedRows = rows;
     if (isVrPlatformConfigured()) {
       try {
         alreadyRecordedDescriptions = Array.from(await getRecordedEarlyCheckinDescriptions(year, month));
       } catch {
         alreadyRecordedDescriptions = [];
       }
+      try {
+        // Le flat saisi à la main dans Monday (colonne dropdown) est parfois
+        // mal renseigné — quand la réservation existe côté VRPlatform, son
+        // vrai listing prime sur le flat Monday.
+        const codes = rows.map((r) => r.reservationRef).filter((r): r is string => !!r);
+        const listingByCode = await resolveListingNamesByConfirmationCode(codes);
+        resolvedRows = rows.map((r) =>
+          r.reservationRef && listingByCode.has(r.reservationRef)
+            ? { ...r, flat: listingByCode.get(r.reservationRef)! }
+            : r
+        );
+      } catch {
+        resolvedRows = rows;
+      }
     }
 
     return NextResponse.json(
-      { year, month, rows, alreadyRecordedDescriptions },
+      { year, month, rows: resolvedRows, alreadyRecordedDescriptions },
       { headers: { "Cache-Control": "no-store, max-age=0" } }
     );
   } catch (err) {
