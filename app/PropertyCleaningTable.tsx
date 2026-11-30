@@ -727,7 +727,7 @@ export function PropertyCleaningTable({ properties: unsortedProperties }: { prop
 
   /** Relevé PDF Ménages à partir de expenseRowsToExport (même filtre
    * "exclure déjà enregistrés" que les autres exports) — une page par
-   * prestataire + mois (billId), avec le nom du prestataire et le mois en
+   * appartement (listingReference), avec le prestataire et la période en
    * en-tête, ouverte dans un nouvel onglet avec le dialogue d'impression du
    * navigateur déjà lancé, même convention que le Relevé fournisseur PDF
    * (SupplierExpensesTable.tsx). */
@@ -736,27 +736,24 @@ export function PropertyCleaningTable({ properties: unsortedProperties }: { prop
 
     const groups = new Map<string, ExpenseRow[]>();
     for (const r of expenseRowsToExport) {
-      const list = groups.get(r.billId);
+      const list = groups.get(r.listingReference);
       if (list) list.push(r);
-      else groups.set(r.billId, [r]);
+      else groups.set(r.listingReference, [r]);
     }
     const sortedGroups = Array.from(groups.values())
       .map((rows) => [...rows].sort((a, b) => a.checkoutDate.localeCompare(b.checkoutDate)))
-      .sort((a, b) => a[0].invoiceDescription.localeCompare(b[0].invoiceDescription, "fr"));
+      .sort((a, b) => a[0].listingReference.localeCompare(b[0].listingReference, "fr"));
 
     const issueDate = formatDate(todayIso());
 
     const pagesHtml = sortedGroups
       .map((rows, index) => {
         const first = rows[0];
-        const checkoutMonthDate = new Date(`${first.checkoutDate}T00:00:00Z`);
-        const monthLabel = `${MONTH_LABELS_SHORT[checkoutMonthDate.getUTCMonth()]} ${checkoutMonthDate.getUTCFullYear()}`;
         const total = rows.reduce((sum, r) => sum + r.amount, 0);
         const rowsHtml = rows
           .map(
             (r) => `
           <tr>
-            <td>${escapeHtml(r.listingReference)}</td>
             <td class="num nowrap">${formatDate(r.checkoutDate)}</td>
             <td>${escapeHtml(r.confirmationCode ?? "—")}</td>
             <td class="num">${escapeHtml(formatEuros(r.amount))}</td>
@@ -776,20 +773,19 @@ export function PropertyCleaningTable({ properties: unsortedProperties }: { prop
       </div>
     </div>
 
-    <h1>Ménages</h1>
+    <h1>${escapeHtml(first.listingReference)}</h1>
     <p class="subtitle">Récapitulatif des ménages effectués</p>
 
     <div class="infobox">
       <div><div class="label">Prestataire</div><div class="value">${escapeHtml(first.providerName)}</div></div>
-      <div><div class="label">Mois</div><div class="value">${escapeHtml(monthLabel)}</div></div>
+      <div><div class="label">Période</div><div class="value">${escapeHtml(periodSummary)}</div></div>
       <div><div class="label">Date</div><div class="value">${escapeHtml(issueDate)}</div></div>
     </div>
 
     <table>
       <thead>
         <tr>
-          <th>Bien</th>
-          <th class="num">Date</th>
+          <th>Date</th>
           <th>Référence résa</th>
           <th class="num">Montant</th>
         </tr>
