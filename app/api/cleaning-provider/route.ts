@@ -4,6 +4,7 @@ import { getPropertyCheckoutsForMonths, isVrPlatformConfigured } from "@/lib/vrp
 import { getGuestyCleaningPrices, isGuestyConfigured, mapWithGuestyConcurrency } from "@/lib/guesty";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 // Lien public (pas de connexion, pas de token) pour Sweep It, voir
 // app/cleaning/page.tsx — accessible à quiconque a l'URL. Ne renvoie que
@@ -96,28 +97,37 @@ export async function GET(request: Request) {
         extraVrplatformReferences: p.extraVrplatformReferences,
       })),
       year,
-      months
+      months,
+      false // pas besoin de alreadyRecordedDescriptions sur ce lien public
     );
 
     const rows = isGuestyConfigured()
-      ? await mapWithGuestyConcurrency(checkoutResults, async (r) => {
-          let cleaningFeeCustomField: number | null = null;
-          if (r.guestyListingId) {
-            try {
-              cleaningFeeCustomField = (await getGuestyCleaningPrices(r.guestyListingId)).customField;
-            } catch {
-              cleaningFeeCustomField = null;
+      ? await mapWithGuestyConcurrency(
+          checkoutResults,
+          async (r) => {
+            let cleaningFeeCustomField: number | null = null;
+            if (r.guestyListingId) {
+              try {
+                cleaningFeeCustomField = (await getGuestyCleaningPrices(r.guestyListingId)).customField;
+              } catch {
+                cleaningFeeCustomField = null;
+              }
             }
-          }
-          const checkoutCount = r.checkoutDates.length;
-          return {
-            reference: r.reference,
-            checkoutDates: r.checkoutDates,
-            checkoutCount,
-            cleaningFeeCustomField,
-            productCustom: cleaningFeeCustomField != null ? checkoutCount * cleaningFeeCustomField : null,
-          };
-        })
+            const checkoutCount = r.checkoutDates.length;
+            return {
+              reference: r.reference,
+              checkoutDates: r.checkoutDates,
+              checkoutCount,
+              cleaningFeeCustomField,
+              productCustom: cleaningFeeCustomField != null ? checkoutCount * cleaningFeeCustomField : null,
+            };
+          },
+          // Concurrence Guesty plus élevée que le défaut (2, pensé pour tout
+          // le portefeuille) — n'affecte que ce lien, limité aux quelques
+          // biens d'un seul prestataire, donc un risque de rate-limit Guesty
+          // bien moindre.
+          5
+        )
       : checkoutResults.map((r) => ({
           reference: r.reference,
           checkoutDates: r.checkoutDates,

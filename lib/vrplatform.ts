@@ -2958,11 +2958,15 @@ export interface PropertyCheckoutsResult {
 
 /** Dates de check-out d'un ou plusieurs mois d'une année, pour chaque bien
  * du portefeuille — biens à plusieurs listings VRPlatform regroupés, comme
- * le reste de l'app. Utilisé par l'onglet Ménage. */
+ * le reste de l'app. Utilisé par l'onglet Ménage. `includeRecordedDescriptions`
+ * (true par défaut) ajoute un appel VRPlatform par bien pour repérer les
+ * doublons déjà postés — inutile et coûteux en latence pour un usage qui
+ * n'en a pas besoin (ex: le lien public Sweep It), donc peut être désactivé. */
 export async function getPropertyCheckoutsForMonths(
   properties: PortfolioProperty[],
   year: number,
-  months: number[]
+  months: number[],
+  includeRecordedDescriptions = true
 ): Promise<PropertyCheckoutsResult[]> {
   const listings = await listVrPlatformListings();
   const listingsByName = new Map(listings.map((l) => [l.name.trim().toLowerCase(), l]));
@@ -2983,7 +2987,7 @@ export async function getPropertyCheckoutsForMonths(
             return perMonth.flat();
           })
         ),
-        getRecordedCleaningExpenseDescriptions(listingIds, String(year)),
+        includeRecordedDescriptions ? getRecordedCleaningExpenseDescriptions(listingIds, String(year)) : Promise.resolve(new Set<string>()),
       ]);
 
       const primaryListing = listingsByName.get(property.reference.trim().toLowerCase());
