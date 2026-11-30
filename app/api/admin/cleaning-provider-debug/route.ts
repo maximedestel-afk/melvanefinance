@@ -58,6 +58,11 @@ export async function GET(request: Request) {
     steps.matchingPropertyReferences = matchingProperties.map((p) => p.reference);
     if (matchingProperties.length === 0) return NextResponse.json(steps);
 
+    // ?step=supabase arrête ici (avant VRPlatform/Guesty) — pour isoler par
+    // dichotomie où ça bloque sans attendre toute la chaîne à chaque essai.
+    const step = searchParams.get("step") ?? "full";
+    if (step === "supabase") return NextResponse.json(steps);
+
     const { data: settings, error: settingsError } = await supabase
       .from("property_finance_settings")
       .select("property_id, extra_vrplatform_references")
@@ -90,6 +95,7 @@ export async function GET(request: Request) {
       false
     );
     steps.checkoutsDurationMs = Date.now() - t0;
+    if (step === "vrplatform") return NextResponse.json(steps);
     steps.checkoutResults = checkoutResults.map((r) => ({
       reference: r.reference,
       guestyListingId: r.guestyListingId,
