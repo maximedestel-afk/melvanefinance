@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { formatEuros, MONTH_LABELS_SHORT } from "@/lib/format";
 
 interface CleaningProviderRow {
@@ -29,28 +29,29 @@ export function CleaningProviderClient() {
     setSelectedMonths((prev) => (prev.includes(month) ? prev.filter((m) => m !== month) : [...prev, month].sort((a, b) => a - b)));
   }
 
-  useEffect(() => {
+  async function load() {
     if (selectedMonths.length === 0) {
       setRows([]);
       return;
     }
     setLoading(true);
     setError(null);
-    const params = new URLSearchParams({ year: String(year), months: selectedMonths.join(",") });
-    fetch(`/api/cleaning-provider?${params.toString()}`)
-      .then((res) => res.json())
-      .then((data) => {
-        if (data.error) {
-          setError(data.error);
-          setRows(null);
-        } else {
-          setRows(data.rows);
-        }
-      })
-      .catch(() => setError("Impossible de charger les ménages."))
-      .finally(() => setLoading(false));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [year, selectedMonths]);
+    try {
+      const params = new URLSearchParams({ year: String(year), months: selectedMonths.join(",") });
+      const res = await fetch(`/api/cleaning-provider?${params.toString()}`);
+      const data = await res.json();
+      if (data.error) {
+        setError(data.error);
+        setRows(null);
+      } else {
+        setRows(data.rows);
+      }
+    } catch {
+      setError("Impossible de charger les ménages.");
+    } finally {
+      setLoading(false);
+    }
+  }
 
   const sortedRows = rows ? [...rows].sort((a, b) => a.reference.localeCompare(b.reference, "fr")) : null;
   const totalCheckouts = sortedRows ? sortedRows.reduce((sum, r) => sum + r.checkoutCount, 0) : 0;
@@ -101,6 +102,12 @@ export function CleaningProviderClient() {
               );
             })}
           </div>
+        </div>
+        <div>
+          <span className="field-label invisible">Charger</span>
+          <button type="button" onClick={load} disabled={loading} className="btn-secondary btn-sm mt-1 h-9">
+            {loading ? "Chargement…" : rows ? "Actualiser" : "Charger"}
+          </button>
         </div>
       </div>
 
