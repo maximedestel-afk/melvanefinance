@@ -5,12 +5,11 @@ import { getGuestyCleaningPrices, isGuestyConfigured, mapWithGuestyConcurrency }
 
 export const dynamic = "force-dynamic";
 
-// Lien public (pas de connexion) réservé à Sweep It, voir
-// app/cleaning/[token]/page.tsx — accès vérifié uniquement par le token,
-// comparé à SWEEP_IT_ACCESS_TOKEN (variable d'env, jamais commitée). Ne
-// renvoie que ce que Sweep It doit voir : bien, dates de check-out, prix
-// ménage et produit — "custom field" (Guesty) uniquement, jamais le prix
-// "standard" Guesty ni la colonne Différence (usage interne M.G.B).
+// Lien public (pas de connexion, pas de token) pour Sweep It, voir
+// app/cleaning/page.tsx — accessible à quiconque a l'URL. Ne renvoie que
+// ce que Sweep It doit voir : bien, dates de check-out, prix ménage et
+// produit — "custom field" (Guesty) uniquement, jamais le prix "standard"
+// Guesty ni la colonne Différence (usage interne M.G.B).
 const SWEEP_IT_PROVIDER_NAME = "Sweep It";
 
 function normalizeProviderName(s: string): string {
@@ -67,11 +66,6 @@ async function listSweepItProperties(): Promise<SweepItProperty[]> {
 
 export async function GET(request: Request) {
   const searchParams = new URL(request.url).searchParams;
-  const token = searchParams.get("token") ?? "";
-  const expectedToken = process.env.SWEEP_IT_ACCESS_TOKEN;
-  if (!expectedToken || token !== expectedToken) {
-    return NextResponse.json({ error: "Lien invalide." }, { status: 403 });
-  }
   if (!isVrPlatformConfigured()) {
     return NextResponse.json({ error: "VRPlatform n'est pas configuré sur ce déploiement." }, { status: 500 });
   }

@@ -16,7 +16,7 @@ function formatShortDate(isoDate: string): string {
   return `${dayStr} ${MONTH_LABELS_SHORT[Number(monthStr) - 1]}`;
 }
 
-export function CleaningProviderClient({ token }: { token: string }) {
+export function CleaningProviderClient() {
   const currentYear = new Date().getFullYear();
   const years = Array.from({ length: 3 }, (_, i) => currentYear - 1 + i);
   const [year, setYear] = useState(currentYear);
@@ -36,7 +36,7 @@ export function CleaningProviderClient({ token }: { token: string }) {
     }
     setLoading(true);
     setError(null);
-    const params = new URLSearchParams({ token, year: String(year), months: selectedMonths.join(",") });
+    const params = new URLSearchParams({ year: String(year), months: selectedMonths.join(",") });
     fetch(`/api/cleaning-provider?${params.toString()}`)
       .then((res) => res.json())
       .then((data) => {
@@ -50,7 +50,7 @@ export function CleaningProviderClient({ token }: { token: string }) {
       .catch(() => setError("Impossible de charger les ménages."))
       .finally(() => setLoading(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, year, selectedMonths]);
+  }, [year, selectedMonths]);
 
   const sortedRows = rows ? [...rows].sort((a, b) => a.reference.localeCompare(b.reference, "fr")) : null;
   const totalCheckouts = sortedRows ? sortedRows.reduce((sum, r) => sum + r.checkoutCount, 0) : 0;
