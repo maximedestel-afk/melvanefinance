@@ -142,6 +142,21 @@ function formatShortDate(isoDate: string): string {
   return `${dayStr} ${MONTH_LABELS_SHORT[Number(monthStr) - 1]}`;
 }
 
+/** "07 nov. 2026" — utilisé par le relevé PDF Ménages (exportMenagePdf). */
+function formatDate(iso: string): string {
+  const d = new Date(`${iso}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString("fr-FR", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" });
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
 function rowCellValue(row: CleaningRow, col: ColumnKey): string {
   switch (col) {
     case "reference":
@@ -590,6 +605,10 @@ export function PropertyCleaningTable({ properties: unsortedProperties }: { prop
     lineDescription: string;
     billId: string;
     contact: string;
+    /** Nom du prestataire tel que configuré côté M.G.B (cleaning_providers),
+     * PAS `contact` (qui est le contact VRPlatform résolu, email ou nom
+     * différemment formaté) — utilisé pour le titre de l'export PDF. */
+    providerName: string;
     amount: number;
     /** Description par check-out (pas la description groupée ci-dessus),
      * utilisée uniquement pour repérer les doublons contre les écritures
@@ -634,6 +653,7 @@ export function PropertyCleaningTable({ properties: unsortedProperties }: { prop
           lineDescription,
           billId: `Menage-${yearMonth}-${supplierLabel}`,
           contact,
+          providerName: supplierLabel,
           amount: row.cleaningFeeCustomField,
           matchDescription,
           alreadyRecorded: alreadyRecordedDescriptions.has(matchDescription),
@@ -703,6 +723,155 @@ export function PropertyCleaningTable({ properties: unsortedProperties }: { prop
     a.download = `menage_expenses_${formatYyMmDd(todayIso())}_vrplatform.csv`;
     a.click();
     URL.revokeObjectURL(url);
+  }
+
+  /** Relevé PDF Ménages à partir de expenseRowsToExport (même filtre
+   * "exclure déjà enregistrés" que les autres exports) — une page par
+   * prestataire + mois (billId), avec le nom du prestataire et le mois en
+   * en-tête, ouverte dans un nouvel onglet avec le dialogue d'impression du
+   * navigateur déjà lancé, même convention que le Relevé fournisseur PDF
+   * (SupplierExpensesTable.tsx). */
+  function exportMenagePdf() {
+    if (expenseRowsToExport.length === 0) return;
+
+    const groups = new Map<string, ExpenseRow[]>();
+    for (const r of expenseRowsToExport) {
+      const list = groups.get(r.billId);
+      if (list) list.push(r);
+      else groups.set(r.billId, [r]);
+    }
+    const sortedGroups = Array.from(groups.values())
+      .map((rows) => [...rows].sort((a, b) => a.checkoutDate.localeCompare(b.checkoutDate)))
+      .sort((a, b) => a[0].invoiceDescription.localeCompare(b[0].invoiceDescription, "fr"));
+
+    const issueDate = formatDate(todayIso());
+
+    const pagesHtml = sortedGroups
+      .map((rows, index) => {
+        const first = rows[0];
+        const checkoutMonthDate = new Date(`${first.checkoutDate}T00:00:00Z`);
+        const monthLabel = `${MONTH_LABELS_SHORT[checkoutMonthDate.getUTCMonth()]} ${checkoutMonthDate.getUTCFullYear()}`;
+        const total = rows.reduce((sum, r) => sum + r.amount, 0);
+        const rowsHtml = rows
+          .map(
+            (r) => `
+          <tr>
+            <td>${escapeHtml(r.listingReference)}</td>
+            <td class="num nowrap">${formatDate(r.checkoutDate)}</td>
+            <td>${escapeHtml(r.confirmationCode ?? "—")}</td>
+            <td class="num">${escapeHtml(formatEuros(r.amount))}</td>
+          </tr>`
+          )
+          .join("");
+
+        return `
+  <div class="page${index < sortedGroups.length - 1 ? " page-break" : ""}">
+    <div class="header">
+      <div class="mark"><svg viewBox="0 0 24 24"><path d="M12 3 2 12h3v8h5v-6h4v6h5v-8h3z"/></svg></div>
+      <div class="company">
+        <strong>Melvane by Design</strong><br />
+        20-22 Wenlock Road<br />
+        London N1 7GU, Royaume-Uni<br />
+        melvanebydesign@gmail.com
+      </div>
+    </div>
+
+    <h1>Ménages</h1>
+    <p class="subtitle">Récapitulatif des ménages effectués</p>
+
+    <div class="infobox">
+      <div><div class="label">Prestataire</div><div class="value">${escapeHtml(first.providerName)}</div></div>
+      <div><div class="label">Mois</div><div class="value">${escapeHtml(monthLabel)}</div></div>
+      <div><div class="label">Date</div><div class="value">${escapeHtml(issueDate)}</div></div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Bien</th>
+          <th class="num">Date</th>
+          <th>Référence résa</th>
+          <th class="num">Montant</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+      </tbody>
+    </table>
+
+    <div class="totals">
+      <div class="line"><span>Total</span><span>${escapeHtml(formatEuros(total))}</span></div>
+    </div>
+
+    <p class="footnote">${rows.length} ménage${rows.length !== 1 ? "s" : ""} — relevé généré le ${issueDate}.</p>
+  </div>`;
+      })
+      .join("");
+
+    const html = `<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<title>Ménages</title>
+<style>
+  * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    color: #1d1d1f;
+    margin: 0;
+  }
+  .page { padding: 48px 56px; }
+  .page.page-break { page-break-after: always; }
+  .header { display: flex; justify-content: space-between; align-items: flex-start; }
+  .mark {
+    width: 40px; height: 40px; border-radius: 10px; background: #1d1d1f;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .mark svg { width: 20px; height: 20px; fill: #fff; }
+  .company { text-align: right; font-size: 12px; color: #6e6e73; line-height: 1.5; }
+  .company strong { color: #1d1d1f; font-size: 13px; }
+  h1 { font-size: 40px; font-weight: 700; margin: 40px 0 4px; }
+  .subtitle { color: #6e6e73; font-size: 14px; margin: 0 0 24px; }
+  .infobox {
+    display: flex; gap: 32px; background: #f5f5f7; border-radius: 12px;
+    padding: 16px 20px; margin-bottom: 28px;
+  }
+  .infobox div { flex: 1; }
+  .infobox .label { font-size: 10px; letter-spacing: 0.04em; color: #86868b; text-transform: uppercase; }
+  .infobox .value { font-size: 14px; font-weight: 600; margin-top: 2px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  thead th {
+    text-align: left; font-size: 10px; letter-spacing: 0.04em; color: #86868b;
+    text-transform: uppercase; padding: 0 12px 8px 0; border-bottom: 1px solid #e5e5ea;
+  }
+  thead th.num, td.num { text-align: right; }
+  td.nowrap, th.num { white-space: nowrap; }
+  tbody td { padding: 10px 12px 10px 0; border-bottom: 1px solid #f0f0f2; font-size: 13px; vertical-align: top; }
+  .line {
+    display: flex; justify-content: space-between; gap: 40px;
+    padding: 10px 0; font-size: 18px; font-weight: 700; border-top: 2px solid #1d1d1f;
+  }
+  .totals { margin-top: 20px; display: flex; justify-content: flex-end; }
+  .totals .line { width: 260px; }
+  .footnote { margin-top: 48px; font-size: 11px; color: #86868b; line-height: 1.5; }
+  @media print {
+    .page { padding: 0 32px; }
+    @page { margin: 24px; }
+  }
+</style>
+</head>
+<body>
+${pagesHtml}
+</body>
+</html>`;
+
+    const printWindow = window.open("", "_blank");
+    if (!printWindow) return;
+    printWindow.document.open();
+    printWindow.document.write(html);
+    printWindow.document.close();
+    printWindow.focus();
+    printWindow.onload = () => printWindow.print();
   }
 
   return (
@@ -1058,6 +1227,15 @@ export function PropertyCleaningTable({ properties: unsortedProperties }: { prop
                 className="btn-secondary btn-sm"
               >
                 Exporter Expense (CSV)
+              </button>
+              <button
+                type="button"
+                onClick={exportMenagePdf}
+                disabled={expenseRowsToExport.length === 0}
+                title="Une page par prestataire et par mois, avec le détail des ménages et le total"
+                className="btn-secondary btn-sm"
+              >
+                Exporter (PDF)
               </button>
               <button type="button" onClick={exportCsv} className="btn-secondary btn-sm">
                 Exporter (CSV)
