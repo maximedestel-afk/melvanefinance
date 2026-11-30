@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getCurrentProfile } from "@/lib/queries";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getPropertyCheckoutsForMonths, isVrPlatformConfigured } from "@/lib/vrplatform";
-import { getGuestyCleaningPrices, isGuestyConfigured, mapWithGuestyConcurrency } from "@/lib/guesty";
+import { getGuestyCustomFieldCleaningPrice, isGuestyConfigured, mapWithGuestyConcurrency } from "@/lib/guesty";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -111,13 +111,13 @@ export async function GET(request: Request) {
           async (r) => {
             if (!r.guestyListingId) return { reference: r.reference, cleaningFeeCustomField: null, error: "no guestyListingId" };
             try {
-              const prices = await getGuestyCleaningPrices(r.guestyListingId);
-              return { reference: r.reference, cleaningFeeCustomField: prices.customField, error: null };
+              const cleaningFeeCustomField = await getGuestyCustomFieldCleaningPrice(r.guestyListingId);
+              return { reference: r.reference, cleaningFeeCustomField, error: null };
             } catch (err) {
               return { reference: r.reference, cleaningFeeCustomField: null, error: err instanceof Error ? err.message : String(err) };
             }
           },
-          5
+          8
         );
         steps.guestyDurationMs = Date.now() - t1;
         steps.guestyRows = rows;

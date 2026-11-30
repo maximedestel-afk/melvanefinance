@@ -229,6 +229,17 @@ export async function getGuestyCleaningPrices(guestyListingId: string): Promise<
   };
 }
 
+/** Juste le custom field `cleaning_rate` — moitié moins d'appels Guesty que
+ * getGuestyCleaningPrices (pas de getGuestyListing) pour un appelant qui
+ * n'a besoin que de ce prix, pas du prix standard Guesty (ex: le lien
+ * public Sweep It, qui ne doit justement pas exposer le prix standard). */
+export async function getGuestyCustomFieldCleaningPrice(guestyPropertyId: string): Promise<number | null> {
+  const customFields = await getPropertyCustomFieldValues(guestyPropertyId);
+  const field = customFields.find((f) => f.key === CLEANING_FIELD_KEY);
+  const value = field && field.value !== "" && field.value != null ? Number(field.value) : NaN;
+  return Number.isFinite(value) ? value : null;
+}
+
 export type GuestyCalendarDayStatus = "available" | "occupied" | "blocked";
 
 export interface GuestyCalendarDay {

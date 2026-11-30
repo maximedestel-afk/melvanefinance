@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getPropertyCheckoutsForMonths, isVrPlatformConfigured } from "@/lib/vrplatform";
-import { getGuestyCleaningPrices, isGuestyConfigured, mapWithGuestyConcurrency } from "@/lib/guesty";
+import { getGuestyCustomFieldCleaningPrice, isGuestyConfigured, mapWithGuestyConcurrency } from "@/lib/guesty";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -108,7 +108,7 @@ export async function GET(request: Request) {
             let cleaningFeeCustomField: number | null = null;
             if (r.guestyListingId) {
               try {
-                cleaningFeeCustomField = (await getGuestyCleaningPrices(r.guestyListingId)).customField;
+                cleaningFeeCustomField = await getGuestyCustomFieldCleaningPrice(r.guestyListingId);
               } catch {
                 cleaningFeeCustomField = null;
               }
@@ -122,11 +122,10 @@ export async function GET(request: Request) {
               productCustom: cleaningFeeCustomField != null ? checkoutCount * cleaningFeeCustomField : null,
             };
           },
-          // Concurrence Guesty plus élevée que le défaut (2, pensé pour tout
-          // le portefeuille) — n'affecte que ce lien, limité aux quelques
-          // biens d'un seul prestataire, donc un risque de rate-limit Guesty
-          // bien moindre.
-          5
+          // Sweep It couvre ~la moitié du parc (33 biens sur ~63) — getGuestyCustomFieldCleaningPrice
+          // (un seul appel Guesty, pas deux comme getGuestyCleaningPrices) à cette
+          // concurrence reste sous le délai max de la fonction (60s), testé en direct.
+          8
         )
       : checkoutResults.map((r) => ({
           reference: r.reference,
