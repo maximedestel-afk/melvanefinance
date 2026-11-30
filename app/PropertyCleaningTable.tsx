@@ -726,11 +726,11 @@ export function PropertyCleaningTable({ properties: unsortedProperties }: { prop
   }
 
   /** Relevé PDF Ménages à partir de expenseRowsToExport (même filtre
-   * "exclure déjà enregistrés" que les autres exports) — une page par
-   * appartement (listingReference), avec le prestataire et la période en
-   * en-tête, ouverte dans un nouvel onglet avec le dialogue d'impression du
-   * navigateur déjà lancé, même convention que le Relevé fournisseur PDF
-   * (SupplierExpensesTable.tsx). */
+   * "exclure déjà enregistrés" que les autres exports) — une seule page,
+   * une ligne par appartement (listingReference) avec son prestataire, le
+   * nombre de ménages et le montant total, ouverte dans un nouvel onglet
+   * avec le dialogue d'impression du navigateur déjà lancé, même
+   * convention que le Relevé fournisseur PDF (SupplierExpensesTable.tsx). */
   function exportMenagePdf() {
     if (expenseRowsToExport.length === 0) return;
 
@@ -745,40 +745,20 @@ export function PropertyCleaningTable({ properties: unsortedProperties }: { prop
       .sort((a, b) => a[0].listingReference.localeCompare(b[0].listingReference, "fr"));
 
     const issueDate = formatDate(todayIso());
+    const grandTotal = sortedGroups.reduce((sum, rows) => sum + rows.reduce((s, r) => s + r.amount, 0), 0);
+    const totalCount = sortedGroups.reduce((sum, rows) => sum + rows.length, 0);
 
-    const pagesHtml = sortedGroups
-      .map((rows, index) => {
+    const rowsHtml = sortedGroups
+      .map((rows) => {
         const first = rows[0];
         const total = rows.reduce((sum, r) => sum + r.amount, 0);
-
         return `
-  <div class="page${index < sortedGroups.length - 1 ? " page-break" : ""}">
-    <div class="header">
-      <div class="mark"><svg viewBox="0 0 24 24"><path d="M12 3 2 12h3v8h5v-6h4v6h5v-8h3z"/></svg></div>
-      <div class="company">
-        <strong>Melvane by Design</strong><br />
-        20-22 Wenlock Road<br />
-        London N1 7GU, Royaume-Uni<br />
-        melvanebydesign@gmail.com
-      </div>
-    </div>
-
-    <h1>${escapeHtml(first.listingReference)}</h1>
-    <p class="subtitle">Récapitulatif des ménages effectués</p>
-
-    <div class="infobox">
-      <div><div class="label">Prestataire</div><div class="value">${escapeHtml(first.providerName)}</div></div>
-      <div><div class="label">Période</div><div class="value">${escapeHtml(periodSummary)}</div></div>
-      <div><div class="label">Date</div><div class="value">${escapeHtml(issueDate)}</div></div>
-      <div><div class="label">Ménages</div><div class="value">${rows.length}</div></div>
-    </div>
-
-    <div class="totals">
-      <div class="line"><span>Total</span><span>${escapeHtml(formatEuros(total))}</span></div>
-    </div>
-
-    <p class="footnote">Relevé généré le ${issueDate}.</p>
-  </div>`;
+          <tr>
+            <td>${escapeHtml(first.listingReference)}</td>
+            <td>${escapeHtml(first.providerName)}</td>
+            <td class="num">${rows.length}</td>
+            <td class="num">${escapeHtml(formatEuros(total))}</td>
+          </tr>`;
       })
       .join("");
 
@@ -795,7 +775,6 @@ export function PropertyCleaningTable({ properties: unsortedProperties }: { prop
     margin: 0;
   }
   .page { padding: 48px 56px; }
-  .page.page-break { page-break-after: always; }
   .header { display: flex; justify-content: space-between; align-items: flex-start; }
   .mark {
     width: 40px; height: 40px; border-radius: 10px; background: #1d1d1f;
@@ -835,7 +814,47 @@ export function PropertyCleaningTable({ properties: unsortedProperties }: { prop
 </style>
 </head>
 <body>
-${pagesHtml}
+  <div class="page">
+    <div class="header">
+      <div class="mark"><svg viewBox="0 0 24 24"><path d="M12 3 2 12h3v8h5v-6h4v6h5v-8h3z"/></svg></div>
+      <div class="company">
+        <strong>Melvane by Design</strong><br />
+        20-22 Wenlock Road<br />
+        London N1 7GU, Royaume-Uni<br />
+        melvanebydesign@gmail.com
+      </div>
+    </div>
+
+    <h1>Ménages</h1>
+    <p class="subtitle">Récapitulatif des ménages effectués</p>
+
+    <div class="infobox">
+      <div><div class="label">Période</div><div class="value">${escapeHtml(periodSummary)}</div></div>
+      <div><div class="label">Date</div><div class="value">${escapeHtml(issueDate)}</div></div>
+      <div><div class="label">Appartements</div><div class="value">${sortedGroups.length}</div></div>
+      <div><div class="label">Ménages</div><div class="value">${totalCount}</div></div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Bien</th>
+          <th>Prestataire</th>
+          <th class="num">Ménages</th>
+          <th class="num">Montant</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+      </tbody>
+    </table>
+
+    <div class="totals">
+      <div class="line"><span>Total</span><span>${escapeHtml(formatEuros(grandTotal))}</span></div>
+    </div>
+
+    <p class="footnote">Relevé généré le ${issueDate}.</p>
+  </div>
 </body>
 </html>`;
 
