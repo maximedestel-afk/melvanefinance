@@ -750,16 +750,6 @@ export function PropertyCleaningTable({ properties: unsortedProperties }: { prop
       .map((rows, index) => {
         const first = rows[0];
         const total = rows.reduce((sum, r) => sum + r.amount, 0);
-        const rowsHtml = rows
-          .map(
-            (r) => `
-          <tr>
-            <td class="num nowrap">${formatDate(r.checkoutDate)}</td>
-            <td>${escapeHtml(r.confirmationCode ?? "—")}</td>
-            <td class="num">${escapeHtml(formatEuros(r.amount))}</td>
-          </tr>`
-          )
-          .join("");
 
         return `
   <div class="page${index < sortedGroups.length - 1 ? " page-break" : ""}">
@@ -780,26 +770,14 @@ export function PropertyCleaningTable({ properties: unsortedProperties }: { prop
       <div><div class="label">Prestataire</div><div class="value">${escapeHtml(first.providerName)}</div></div>
       <div><div class="label">Période</div><div class="value">${escapeHtml(periodSummary)}</div></div>
       <div><div class="label">Date</div><div class="value">${escapeHtml(issueDate)}</div></div>
+      <div><div class="label">Ménages</div><div class="value">${rows.length}</div></div>
     </div>
-
-    <table>
-      <thead>
-        <tr>
-          <th>Date</th>
-          <th>Référence résa</th>
-          <th class="num">Montant</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${rowsHtml}
-      </tbody>
-    </table>
 
     <div class="totals">
       <div class="line"><span>Total</span><span>${escapeHtml(formatEuros(total))}</span></div>
     </div>
 
-    <p class="footnote">${rows.length} ménage${rows.length !== 1 ? "s" : ""} — relevé généré le ${issueDate}.</p>
+    <p class="footnote">Relevé généré le ${issueDate}.</p>
   </div>`;
       })
       .join("");
