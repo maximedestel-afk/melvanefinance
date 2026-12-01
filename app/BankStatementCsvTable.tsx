@@ -124,11 +124,28 @@ interface BankFormat {
   amountHeader: string;
   descriptionHeader: string;
   /** Colonne d'identifiant unique de la transaction, utilisée comme Bill ID
-   * par défaut — absente chez certaines banques (ex: Qonto), auquel cas ce
-   * champ reste vide (modifiable à la main). */
+   * par défaut — absente chez certaines banques (ex: Qonto), auquel cas
+   * `generateId` fournit un substitut. */
   idHeader: string | null;
+  /** Identifiant par défaut à générer quand la banque n'a pas de colonne
+   * d'ID (idHeader null) — déterministe (même ligne ⇒ même ID d'un import à
+   * l'autre, pour que VRPlatform déduplique un re-import), `index` évite
+   * les collisions entre deux lignes identiques du même fichier. */
+  generateId?: (date: string, description: string, amount: string, index: number) => string;
   convertDate: (raw: string) => string;
   convertAmount: (raw: string) => string;
+}
+
+/** Hash FNV-1a court (6 caractères base36) — suffisant pour distinguer deux
+ * lignes qui se ressemblent dans un même fichier, pas pour une sécurité
+ * cryptographique. */
+function shortHash(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(36).toUpperCase().padStart(6, "0").slice(0, 6);
 }
 
 const WISE_FORMAT: BankFormat = {
@@ -149,6 +166,13 @@ const QONTO_FORMAT: BankFormat = {
   amountHeader: "Montant total (TTC)",
   descriptionHeader: "Nom de la contrepartie",
   idHeader: null,
+  // Qonto ne fournit aucun identifiant de transaction dans cet export —
+  // "QONTO" + date JJMMAA + hash court (date/description/montant/index de
+  // ligne), ex: "QONTO301126-A1B2C3".
+  generateId: (date, description, amount, index) => {
+    const ddmmyy = `${date.slice(8, 10)}${date.slice(5, 7)}${date.slice(2, 4)}`;
+    return `QONTO${ddmmyy}-${shortHash(`${date}|${description}|${amount}|${index}`)}`;
+  },
   convertDate: convertQontoDate,
   convertAmount: convertQontoAmount,
 };
@@ -293,13 +317,15 @@ export function BankStatementCsvTable() {
         const idIdx = format.idHeader ? header.indexOf(format.idHeader) : -1;
         const dataRows = parsed.slice(1);
         setRows(
-          dataRows.map((r) => {
+          dataRows.map((r, index) => {
             const date = format.convertDate(r[dateIdx] ?? "");
             const description = (r[descriptionIdx] ?? "").trim();
-            const wiseId = idIdx !== -1 ? (r[idIdx] ?? "").trim() : "";
+            const amount = format.convertAmount(r[amountIdx] ?? "");
+            const wiseId =
+              idIdx !== -1 ? (r[idIdx] ?? "").trim() : (format.generateId?.(date, description, amount, index) ?? "");
             return {
               date,
-              amount: format.convertAmount(r[amountIdx] ?? ""),
+              amount,
               description,
               wiseId,
               isExpense: false,
