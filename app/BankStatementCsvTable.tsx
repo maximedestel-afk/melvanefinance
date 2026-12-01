@@ -6,8 +6,9 @@ interface VrRow {
   date: string;
   amount: string;
   description: string;
-  /** Identifiant WISE de la transaction ("TransferWise ID"), utilisé comme
-   * Bill ID par défaut (auto-généré) de la ligne de dépense. */
+  /** Identifiant unique de la transaction côté banque (ex: "TransferWise ID"
+   * chez WISE), utilisé comme Bill ID par défaut de la ligne de dépense —
+   * vide si la banque n'en fournit pas (ex: Qonto), à remplir à la main. */
   wiseId: string;
   /** Transaction marquée pour générer en plus une ligne de dépense
    * VRPlatform (ex: "Card transaction ... issued by Supabase SINGAPORE"). */
@@ -56,18 +57,11 @@ interface Conversion {
   createdAt: string;
 }
 
-/** En-têtes attendus dans l'export "Balance statement" CSV de WISE —
- * seules Date/Amount/Description sont réutilisées, le reste (Currency,
- * Payment Reference, Running Balance, infos carte/change...) est ignoré. */
-const DATE_HEADER = "Date";
-const AMOUNT_HEADER = "Amount";
-const DESCRIPTION_HEADER = "Description";
-const WISE_ID_HEADER = "TransferWise ID";
-
-/** Parseur CSV tolérant aux champs entre guillemets (virgules/retours à la
- * ligne échappés) — un export WISE contient des descriptions avec des
- * virgules ("Received money from X with reference Y"). */
-function parseCsv(text: string): string[][] {
+/** Parseur CSV tolérant aux champs entre guillemets (virgules/points-virgules/
+ * retours à la ligne échappés) — un export WISE contient des descriptions
+ * avec des virgules ("Received money from X with reference Y"), un export
+ * Qonto utilise le point-virgule comme séparateur (d'où `delimiter`). */
+function parseCsv(text: string, delimiter: "," | ";" = ","): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
@@ -96,7 +90,7 @@ function parseCsv(text: string): string[][] {
       i++;
       continue;
     }
-    if (char === ",") {
+    if (char === delimiter) {
       row.push(field);
       field = "";
       i++;
@@ -120,6 +114,62 @@ function parseCsv(text: string): string[][] {
   return rows.filter((r) => r.some((cell) => cell.trim() !== ""));
 }
 
+/** Un relevé bancaire supporté (voir BANK_FORMATS) — en-têtes et
+ * conversions propres à chaque banque, pour les ramener à la même
+ * structure interne (date AAAA-MM-JJ, montant à point décimal). */
+interface BankFormat {
+  bank: string;
+  delimiter: "," | ";";
+  dateHeader: string;
+  amountHeader: string;
+  descriptionHeader: string;
+  /** Colonne d'identifiant unique de la transaction, utilisée comme Bill ID
+   * par défaut — absente chez certaines banques (ex: Qonto), auquel cas ce
+   * champ reste vide (modifiable à la main). */
+  idHeader: string | null;
+  convertDate: (raw: string) => string;
+  convertAmount: (raw: string) => string;
+}
+
+const WISE_FORMAT: BankFormat = {
+  bank: "WISE",
+  delimiter: ",",
+  dateHeader: "Date",
+  amountHeader: "Amount",
+  descriptionHeader: "Description",
+  idHeader: "TransferWise ID",
+  convertDate: convertWiseDate,
+  convertAmount: (raw) => raw.trim(),
+};
+
+const QONTO_FORMAT: BankFormat = {
+  bank: "QONTO",
+  delimiter: ";",
+  dateHeader: "Date de la valeur (UTC)",
+  amountHeader: "Montant total (TTC)",
+  descriptionHeader: "Nom de la contrepartie",
+  idHeader: null,
+  convertDate: convertQontoDate,
+  convertAmount: convertQontoAmount,
+};
+
+const BANK_FORMATS: BankFormat[] = [WISE_FORMAT, QONTO_FORMAT];
+
+/** Essaie chaque format connu (délimiteur + en-têtes) jusqu'à trouver celui
+ * dont les 3 colonnes requises (Date/Montant/Description) sont toutes
+ * présentes — null si aucun ne correspond. */
+function detectBankFormat(text: string): { format: BankFormat; parsed: string[][]; header: string[] } | null {
+  for (const format of BANK_FORMATS) {
+    const parsed = parseCsv(text, format.delimiter);
+    if (parsed.length < 1) continue;
+    const header = parsed[0].map((h) => h.trim());
+    if (header.includes(format.dateHeader) && header.includes(format.amountHeader) && header.includes(format.descriptionHeader)) {
+      return { format, parsed, header };
+    }
+  }
+  return null;
+}
+
 function escapeCsvField(value: string): string {
   if (/[",\n]/.test(value)) return `"${value.replace(/"/g, '""')}"`;
   return value;
@@ -137,6 +187,21 @@ function convertWiseDate(raw: string): string {
   }
   if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
   return trimmed;
+}
+
+/** "30-11-2026 16:40:37" (format Qonto, JJ-MM-AAAA, heure optionnelle) →
+ * "2026-11-30" — laisse la valeur telle quelle si elle n'a pas ce format. */
+function convertQontoDate(raw: string): string {
+  const trimmed = raw.trim();
+  const m = /^(\d{2})-(\d{2})-(\d{4})(?:\s+\d{2}:\d{2}:\d{2})?$/.exec(trimmed);
+  if (m) return `${m[3]}-${m[2]}-${m[1]}`;
+  return trimmed;
+}
+
+/** "-2000,00" (format Qonto, virgule décimale) → "-2000.00" (point décimal,
+ * même convention que le reste de l'app et l'import VRPlatform). */
+function convertQontoAmount(raw: string): string {
+  return raw.trim().replace(",", ".");
 }
 
 function formatDate(iso: string): string {
@@ -208,39 +273,39 @@ export function BankStatementCsvTable() {
     selected
       .text()
       .then((text) => {
-        const parsed = parseCsv(text);
+        const detected = detectBankFormat(text);
+        if (!detected) {
+          setParseError(
+            `Format de relevé non reconnu (banques supportées : ${BANK_FORMATS.map((f) => f.bank).join(", ")}).`
+          );
+          setRows(null);
+          return;
+        }
+        const { format, parsed, header } = detected;
         if (parsed.length < 2) {
           setParseError("Fichier vide ou illisible.");
           setRows(null);
           return;
         }
-        const header = parsed[0].map((h) => h.trim());
-        const dateIdx = header.indexOf(DATE_HEADER);
-        const amountIdx = header.indexOf(AMOUNT_HEADER);
-        const descriptionIdx = header.indexOf(DESCRIPTION_HEADER);
-        const wiseIdIdx = header.indexOf(WISE_ID_HEADER);
-        if (dateIdx === -1 || amountIdx === -1 || descriptionIdx === -1) {
-          setParseError(
-            `Colonnes attendues introuvables (Date/Amount/Description) — colonnes trouvées : ${header.join(", ")}`
-          );
-          setRows(null);
-          return;
-        }
+        const dateIdx = header.indexOf(format.dateHeader);
+        const amountIdx = header.indexOf(format.amountHeader);
+        const descriptionIdx = header.indexOf(format.descriptionHeader);
+        const idIdx = format.idHeader ? header.indexOf(format.idHeader) : -1;
         const dataRows = parsed.slice(1);
         setRows(
           dataRows.map((r) => {
-            const date = convertWiseDate(r[dateIdx] ?? "");
+            const date = format.convertDate(r[dateIdx] ?? "");
             const description = (r[descriptionIdx] ?? "").trim();
-            const wiseId = wiseIdIdx !== -1 ? (r[wiseIdIdx] ?? "").trim() : "";
+            const wiseId = idIdx !== -1 ? (r[idIdx] ?? "").trim() : "";
             return {
               date,
-              amount: (r[amountIdx] ?? "").trim(),
+              amount: format.convertAmount(r[amountIdx] ?? ""),
               description,
               wiseId,
               isExpense: false,
               expenseBillId: wiseId,
               expenseIssueDate: date,
-              expenseBank: "WISE",
+              expenseBank: format.bank,
               expenseDescription: description,
               expenseListing: "",
               expenseContact: "",
@@ -415,11 +480,11 @@ export function BankStatementCsvTable() {
   return (
     <div className="space-y-5">
       <div className="rounded-[12px] border border-black/10 bg-white p-4 space-y-3">
-        <span className="field-label">Convertir un relevé WISE</span>
+        <span className="field-label">Convertir un relevé bancaire</span>
         <p className="text-[12px] text-[#86868b]">
-          Dépose un export CSV WISE (colonnes Date/Amount/Description, entre autres) — il est converti en un CSV à 3
-          colonnes (Date au format AAAA-MM-JJ, Amount, Description) prêt à importer dans VRPlatform. Les deux fichiers
-          (WISE original et VR converti) sont ensuite enregistrés ensemble.
+          Dépose un export CSV WISE ou Qonto (format détecté automatiquement) — il est converti en un CSV à 3 colonnes
+          (Date au format AAAA-MM-JJ, Amount, Description) prêt à importer dans VRPlatform. Les deux fichiers (relevé
+          original et VR converti) sont ensuite enregistrés ensemble.
         </p>
 
         <div
@@ -444,7 +509,7 @@ export function BankStatementCsvTable() {
             isDraggingOver ? "border-[#0071e3] bg-[#0071e3]/5 text-[#0071e3]" : "border-black/15 text-[#6e6e73] hover:border-black/25"
           }`}
         >
-          {file ? <span className="text-[#1d1d1f]">📄 {file.name}</span> : <span>Glisse un CSV WISE ici, ou clique pour en choisir un</span>}
+          {file ? <span className="text-[#1d1d1f]">📄 {file.name}</span> : <span>Glisse un CSV WISE ou Qonto ici, ou clique pour en choisir un</span>}
         </div>
         <input
           ref={fileInputRef}
@@ -468,7 +533,7 @@ export function BankStatementCsvTable() {
                 Télécharger le CSV
               </button>
               <button type="button" onClick={save} disabled={saving} className="btn-secondary btn-sm">
-                {saving ? "Enregistrement…" : "Enregistrer (WISE + VR)"}
+                {saving ? "Enregistrement…" : "Enregistrer (relevé + VR)"}
               </button>
               {expenseRows.length > 0 && (
                 <button type="button" onClick={downloadExpensesCsv} className="btn-secondary btn-sm">
@@ -659,7 +724,7 @@ export function BankStatementCsvTable() {
                 <thead>
                   <tr className="border-b border-black/[0.08] bg-black/[0.015]">
                     <th className="py-1.5 pl-3 pr-2 text-left text-[11px] font-medium text-[#86868b]">Date</th>
-                    <th className="py-1.5 px-2 text-left text-[11px] font-medium text-[#86868b]">Fichier WISE</th>
+                    <th className="py-1.5 px-2 text-left text-[11px] font-medium text-[#86868b]">Fichier relevé</th>
                     <th className="py-1.5 px-2 text-left text-[11px] font-medium text-[#86868b]">Fichier VR</th>
                     <th className="py-1.5 px-2 text-right text-[11px] font-medium text-[#86868b]">Lignes</th>
                     <th className="py-1.5 px-2"></th>
