@@ -37,6 +37,10 @@ export async function GET() {
         rentAmount: p.rentAmount,
         commissionPercent: p.commissionPercent,
         extraVrplatformReferences: p.extraVrplatformReferences,
+        rentAmountEuros: p.rentAmountEuros,
+        chargesAmountEuros: p.chargesAmountEuros,
+        leaseStartDate: p.leaseStartDate,
+        leaseRentFreePeriodText: p.leaseRentFreePeriodText,
       }))
     , YEAR);
 
