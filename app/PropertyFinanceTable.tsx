@@ -25,6 +25,8 @@ type SortKey =
   | "commission"
   | "fixedRent"
   | "profit"
+  | "profitPrevMonth"
+  | "profitTwoMonthsBefore"
   | "cleaningProfit";
 
 const RENT_TYPE_LABELS: Record<RentType, string> = {
@@ -79,7 +81,66 @@ interface FinanceRow {
   commissionCents: number | null;
   fixedRentCents: number | null;
   profitCents: number | null;
+  /** Profit du mois précédant celui(s) sélectionné(s) — calculé sur le mois
+   * juste avant le plus ancien mois sélectionné (ex: sélection Mars →
+   * Février), hors ajustement Ménage (pas de données Guesty pour ce mois-
+   * là) et hors année précédente (null si ce mois sort de l'année en
+   * cours). Sert de repère de tendance, pas une colonne exacte. */
+  profitPrevMonthCents: number | null;
+  profitTwoMonthsBeforeCents: number | null;
   cleaningProfitCents: number | null;
+}
+
+/** Même formule que le profit principal (voir toRow), mais pour un seul
+ * mois donné de property.months — sans l'ajustement Ménage (cleaningProfitCents),
+ * qui dépend d'un appel Guesty séparé scopé aux mois sélectionnés, pas
+ * disponible pour un mois de comparaison arbitraire. Renvoie null si le
+ * mois demandé n'existe pas dans property.months (hors année, ou Moret sans
+ * donnée ce mois-là). */
+function computeProfitForSingleMonth(
+  property: PropertyMonthlyResult,
+  year: number,
+  month: number,
+  moretMonths: GuestyMonthlyFinanceCents[] | null
+): number | null {
+  const m = property.months.find((pm) => pm.month === month);
+  if (!m) return null;
+
+  let netRevenueCents = m.netRevenueCents;
+  let cityTaxCents = m.cityTaxCents;
+  let transferFeesCents = m.transferFeesCents;
+  let markupCents = m.markupCents;
+  let managerExpenseCents = m.managerExpenseCents;
+  let commissionCents: number | null =
+    !property.isFixedRent && property.commissionPercent != null ? Math.round((netRevenueCents * property.commissionPercent) / 100) : null;
+
+  if (moretMonths) {
+    const mm = moretMonths.find((x) => x.month === month);
+    if (!mm) return null;
+    netRevenueCents = mm.netRevenueCents;
+    commissionCents = mm.commissionCents;
+    cityTaxCents = 0;
+    transferFeesCents = 0;
+    markupCents = 0;
+    managerExpenseCents = 0;
+  }
+
+  const fixedRentCents =
+    property.isFixedRent && property.fixedRentAmountCents != null
+      ? (computeFixedRentForMonthCents(
+          property.leaseStartDate,
+          property.leaseRentFreePeriodText,
+          property.rentAmountEuros,
+          property.chargesAmountEuros,
+          property.fixedRentAmountCents,
+          year,
+          month
+        ) ?? property.fixedRentAmountCents)
+      : null;
+
+  const baseProfitCents = property.isFixedRent ? (fixedRentCents != null ? netRevenueCents - fixedRentCents : null) : commissionCents;
+
+  return baseProfitCents != null ? baseProfitCents + cityTaxCents + markupCents + transferFeesCents + managerExpenseCents : null;
 }
 
 function toRow(
@@ -176,6 +237,12 @@ function toRow(
         managerExpenseCents
       : null;
 
+  const minSelectedMonth = selectedMonths.length > 0 ? Math.min(...selectedMonths) : null;
+  const profitPrevMonthCents =
+    minSelectedMonth != null ? computeProfitForSingleMonth(property, year, minSelectedMonth - 1, moretMonths) : null;
+  const profitTwoMonthsBeforeCents =
+    minSelectedMonth != null ? computeProfitForSingleMonth(property, year, minSelectedMonth - 2, moretMonths) : null;
+
   return {
     propertyId: property.propertyId,
     reference: property.reference,
@@ -194,6 +261,8 @@ function toRow(
     commissionCents,
     fixedRentCents,
     profitCents,
+    profitPrevMonthCents,
+    profitTwoMonthsBeforeCents,
     cleaningProfitCents,
   };
 }
@@ -481,6 +550,12 @@ export function PropertyFinanceTable({ properties: unsortedProperties }: { prope
           case "profit":
             cmp = (a.profitCents ?? 0) - (b.profitCents ?? 0);
             break;
+          case "profitPrevMonth":
+            cmp = (a.profitPrevMonthCents ?? 0) - (b.profitPrevMonthCents ?? 0);
+            break;
+          case "profitTwoMonthsBefore":
+            cmp = (a.profitTwoMonthsBeforeCents ?? 0) - (b.profitTwoMonthsBeforeCents ?? 0);
+            break;
           case "cleaningProfit":
             cmp = (a.cleaningProfitCents ?? 0) - (b.cleaningProfitCents ?? 0);
             break;
@@ -502,6 +577,8 @@ export function PropertyFinanceTable({ properties: unsortedProperties }: { prope
         commissionCents: sortedRows.reduce((sum, r) => sum + (r.commissionCents ?? 0), 0),
         fixedRentCents: sortedRows.reduce((sum, r) => sum + (r.fixedRentCents ?? 0), 0),
         profitCents: sortedRows.reduce((sum, r) => sum + (r.profitCents ?? 0), 0),
+        profitPrevMonthCents: sortedRows.reduce((sum, r) => sum + (r.profitPrevMonthCents ?? 0), 0),
+        profitTwoMonthsBeforeCents: sortedRows.reduce((sum, r) => sum + (r.profitTwoMonthsBeforeCents ?? 0), 0),
         cleaningProfitCents: sortedRows.reduce((sum, r) => sum + (r.cleaningProfitCents ?? 0), 0),
       }
     : null;
@@ -799,6 +876,22 @@ export function PropertyFinanceTable({ properties: unsortedProperties }: { prope
                     narrow
                   />
                   <SortHeader label="Profit" sortKey="profit" activeKey={sortKey} direction={direction} onSort={handleSort} />
+                  <SortHeader
+                    label="Profit M-1"
+                    sortKey="profitPrevMonth"
+                    activeKey={sortKey}
+                    direction={direction}
+                    onSort={handleSort}
+                    narrow
+                  />
+                  <SortHeader
+                    label="Profit M-2"
+                    sortKey="profitTwoMonthsBefore"
+                    activeKey={sortKey}
+                    direction={direction}
+                    onSort={handleSort}
+                    narrow
+                  />
                 </tr>
               </thead>
             <tbody>
@@ -906,6 +999,28 @@ export function PropertyFinanceTable({ properties: unsortedProperties }: { prope
                   >
                     {row.profitCents != null ? `${row.profitCents >= 0 ? "+" : ""}${formatEuros(row.profitCents / 100)}` : "—"}
                   </td>
+                  <td
+                    className={`py-1 px-1.5 text-right tabular-nums ${
+                      row.profitPrevMonthCents == null ? "text-[#6e6e73]" : row.profitPrevMonthCents >= 0 ? "text-emerald-600" : "text-red-600"
+                    }`}
+                  >
+                    {row.profitPrevMonthCents != null
+                      ? `${row.profitPrevMonthCents >= 0 ? "+" : ""}${formatEuros(row.profitPrevMonthCents / 100)}`
+                      : "—"}
+                  </td>
+                  <td
+                    className={`py-1 px-1.5 text-right tabular-nums ${
+                      row.profitTwoMonthsBeforeCents == null
+                        ? "text-[#6e6e73]"
+                        : row.profitTwoMonthsBeforeCents >= 0
+                          ? "text-emerald-600"
+                          : "text-red-600"
+                    }`}
+                  >
+                    {row.profitTwoMonthsBeforeCents != null
+                      ? `${row.profitTwoMonthsBeforeCents >= 0 ? "+" : ""}${formatEuros(row.profitTwoMonthsBeforeCents / 100)}`
+                      : "—"}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -965,6 +1080,22 @@ export function PropertyFinanceTable({ properties: unsortedProperties }: { prope
                 >
                   {totals.profitCents >= 0 ? "+" : ""}
                   {formatEuros(totals.profitCents / 100)}
+                </td>
+                <td
+                  className={`py-1 px-1.5 text-right tabular-nums ${
+                    totals.profitPrevMonthCents >= 0 ? "text-emerald-600" : "text-red-600"
+                  }`}
+                >
+                  {totals.profitPrevMonthCents >= 0 ? "+" : ""}
+                  {formatEuros(totals.profitPrevMonthCents / 100)}
+                </td>
+                <td
+                  className={`py-1 px-1.5 text-right tabular-nums ${
+                    totals.profitTwoMonthsBeforeCents >= 0 ? "text-emerald-600" : "text-red-600"
+                  }`}
+                >
+                  {totals.profitTwoMonthsBeforeCents >= 0 ? "+" : ""}
+                  {formatEuros(totals.profitTwoMonthsBeforeCents / 100)}
                 </td>
               </tr>
             </tfoot>
