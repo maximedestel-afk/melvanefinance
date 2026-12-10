@@ -78,10 +78,11 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
   const [generatingReference, setGeneratingReference] = useState<string | null>(null);
   const [expandedReferences, setExpandedReferences] = useState<Set<string>>(new Set());
   const [excludedRowKeys, setExcludedRowKeys] = useState<Set<string>>(new Set());
-  // Pas de lien Stripe fixe — il n'existe qu'une fois la facture du mois
-  // définitive, collé ici à la main avant de générer les PDF du mois. Tant
-  // qu'il est vide, la facture retombe sur l'IBAN/BIC.
-  const [stripeLink, setStripeLink] = useState("");
+  // Un lien Stripe PAR facture (par bien), pas un seul partagé — chaque
+  // facture a son propre montant/lien de paiement, collé à la main avant
+  // de générer ce PDF précis. Vide pour un bien, sa facture retombe sur
+  // l'IBAN/BIC.
+  const [stripeLinksByReference, setStripeLinksByReference] = useState<Record<string, string>>({});
 
   const propertyByReference = useMemo(() => {
     const map = new Map<string, PropertyOption>();
@@ -249,6 +250,7 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
     }
     setError(null);
     setGeneratingReference(summary.reference);
+    const stripeLink = (stripeLinksByReference[summary.reference] ?? "").trim();
     let address: string | null = null;
     try {
       const res = await fetch(`/api/finance/property-addresses?references=${summary.reference}`);
@@ -551,20 +553,6 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
           <span className="text-[13px] text-[#6e6e73]">% (montants VRPlatform TTC)</span>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <label className="field-label" htmlFor="owner-expenses-stripe-link">
-            Lien de paiement Stripe
-          </label>
-          <input
-            id="owner-expenses-stripe-link"
-            type="url"
-            placeholder="https://buy.stripe.com/…"
-            value={stripeLink}
-            onChange={(e) => setStripeLink(e.target.value)}
-            className="w-64 rounded-[10px] border border-black/10 bg-white px-3 py-2 text-[13px] text-[#1d1d1f] shadow-[0_1px_2px_rgba(0,0,0,0.04)] focus:border-[#0071e3] focus:outline-none focus:ring-[3px] focus:ring-[#0071e3]/15"
-          />
-        </div>
-
         <button type="button" onClick={load} disabled={loading} className="btn-secondary btn-sm">
           {loading ? "Chargement…" : rows ? "Actualiser" : "Charger"}
         </button>
@@ -658,10 +646,31 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
                           })}
                           <tr className="border-b border-black/[0.08] bg-black/[0.015]">
                             <td className="py-2 pl-3 pr-3" colSpan={4}>
-                              <div className="flex justify-end">
+                              <div className="flex flex-wrap items-center justify-end gap-2">
+                                <label
+                                  className="field-label"
+                                  htmlFor={`stripe-link-${summary.reference}`}
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  Lien de paiement Stripe
+                                </label>
+                                <input
+                                  id={`stripe-link-${summary.reference}`}
+                                  type="url"
+                                  placeholder="https://buy.stripe.com/…"
+                                  value={stripeLinksByReference[summary.reference] ?? ""}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) =>
+                                    setStripeLinksByReference((prev) => ({ ...prev, [summary.reference]: e.target.value }))
+                                  }
+                                  className="w-64 rounded-[10px] border border-black/10 bg-white px-3 py-2 text-[13px] text-[#1d1d1f] shadow-[0_1px_2px_rgba(0,0,0,0.04)] focus:border-[#0071e3] focus:outline-none focus:ring-[3px] focus:ring-[#0071e3]/15"
+                                />
                                 <button
                                   type="button"
-                                  onClick={() => !generating && generateInvoice(summary)}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (!generating) generateInvoice(summary);
+                                  }}
                                   disabled={generating || includedCount === 0}
                                   className="btn-secondary btn-sm"
                                 >
