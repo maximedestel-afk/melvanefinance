@@ -1426,7 +1426,7 @@ export interface OwnerBilledExpenseEntry {
   date: string;
   accountName: string;
   description: string | null;
-  /** Montant affiché, signe déjà inversé par rapport à VRPlatform (voir le
+  /** Montant tel que posté par VRPlatform sur le compte de dépense (voir le
    * commentaire sur getPortfolioOwnerBilledExpenseEntries) : POSITIF pour
    * une vraie charge due par le propriétaire (markup déjà inclus, voir
    * MARKUP_DESCRIPTION_SUFFIX), NÉGATIF pour un crédit/remboursement du
@@ -1459,14 +1459,17 @@ const MARKUP_DESCRIPTION_SUFFIX = " Markup (Expense)";
  * le suffixe retiré) pour que le montant affiché soit le prix TOTAL dû par
  * le propriétaire, markup inclus, sans ligne "Markup" séparée.
  *
- * Côté VRPlatform, une vraie charge est postée en NÉGATIF et un crédit/
- * remboursement du propriétaire (ex: casse remboursée) en POSITIF — on
- * inverse le signe ici (cents = -entry.centTotal) pour afficher les charges
- * en positif (comme une facture classique) et les remboursements en
- * négatif, en déduction. On garde TOUTES les lignes quel que soit le signe
- * (pas de filtre sur centTotal), et uniquement celles rattachées à un
- * logement (listingId non nul) — une écriture sans bien ne peut pas être
- * facturée à un propriétaire précis. */
+ * Côté VRPlatform, sur le compte de dépense lui-même (party = "owners"),
+ * une vraie charge est postée en POSITIF et un crédit/remboursement du
+ * propriétaire (ex: casse remboursée) en NÉGATIF — confirmé en direct via
+ * /api/admin/owner-refund-raw-check (ex: achat canapé DONETO +93598 sur
+ * Supplies vs. remboursement canapé CALIFE -132898 sur Supplies, même
+ * structure de transaction). On garde donc cents = entry.centTotal tel
+ * quel (PAS d'inversion de signe) : une charge s'affiche en positif, un
+ * remboursement en négatif et vient en déduction du total. On garde TOUTES
+ * les lignes quel que soit le signe (pas de filtre sur centTotal), et
+ * uniquement celles rattachées à un logement (listingId non nul) — une
+ * écriture sans bien ne peut pas être facturée à un propriétaire précis. */
 export async function getPortfolioOwnerBilledExpenseEntries(
   properties: PortfolioProperty[],
   year: number,
@@ -1508,7 +1511,7 @@ export async function getPortfolioOwnerBilledExpenseEntries(
       date,
       accountName,
       description: baseDescription || null,
-      cents: -entry.centTotal,
+      cents: entry.centTotal,
       transactionId: entry.transactionId ?? null,
       txnCode: entry.txnCode ?? null,
       key: mergeKey(listingId, date, accountName, baseDescription),
