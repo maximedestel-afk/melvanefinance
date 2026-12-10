@@ -3,6 +3,9 @@ import { getCurrentProfile } from "@/lib/queries";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 30;
+
+const BUCKET = "owner-invoices";
 
 async function requireAdmin() {
   const profile = await getCurrentProfile();
@@ -52,6 +55,7 @@ export async function POST(request: Request) {
   const totalCents = typeof body.totalCents === "number" ? body.totalCents : null;
   const vatRatePercent = typeof body.vatRatePercent === "number" ? body.vatRatePercent : null;
   const stripeLink = typeof body.stripeLink === "string" && body.stripeLink.trim() ? body.stripeLink.trim() : null;
+  const htmlContent = typeof body.htmlContent === "string" && body.htmlContent.trim() ? body.htmlContent : null;
   if (
     !propertyReference ||
     year === null ||
@@ -72,12 +76,25 @@ export async function POST(request: Request) {
   // ce bien/cette période (régénérer la facture ne doit pas la "dé-payer").
   const { data: existing, error: lookupError } = await supabase
     .from("owner_invoices")
-    .select("id, paid, paid_at")
+    .select("id, paid, paid_at, file_path")
     .eq("property_reference", propertyReference)
     .eq("year", year)
     .eq("months", months)
     .maybeSingle();
   if (lookupError) return NextResponse.json({ error: lookupError.message }, { status: 500 });
+
+  // Snapshot HTML de la facture telle que générée (lignes incluses, lien
+  // Stripe, montants figés) — chemin déterministe par bien/période, écrasé
+  // si la facture est régénérée (pas d'historique de versions).
+  let filePath = existing?.file_path ?? null;
+  if (htmlContent) {
+    filePath = `${year}/${months}/${propertyReference}.html`;
+    const { error: uploadError } = await supabase.storage.from(BUCKET).upload(filePath, htmlContent, {
+      contentType: "text/html; charset=utf-8",
+      upsert: true,
+    });
+    if (uploadError) return NextResponse.json({ error: `Upload échoué : ${uploadError.message}` }, { status: 500 });
+  }
 
   const row = {
     ...(existing ? { id: existing.id } : {}),
@@ -91,6 +108,7 @@ export async function POST(request: Request) {
     total_cents: totalCents,
     vat_rate_percent: vatRatePercent,
     stripe_link: stripeLink,
+    file_path: filePath,
     paid: existing?.paid ?? false,
     paid_at: existing?.paid_at ?? null,
     updated_at: new Date().toISOString(),

@@ -75,6 +75,7 @@ interface OwnerInvoiceRecord {
   total_cents: number;
   paid: boolean;
   paid_at: string | null;
+  file_path: string | null;
 }
 
 export function PropertyOwnerExpensesTable({ properties }: { properties: PropertyOption[] }) {
@@ -202,6 +203,16 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
       if (!data.error) {
         setInvoicesByReference((prev) => ({ ...prev, [invoice.property_reference]: data.invoice }));
       }
+    } catch {
+      // Dégradation silencieuse.
+    }
+  }
+
+  async function viewInvoice(filePath: string) {
+    try {
+      const res = await fetch(`/api/finance/owner-invoices/file?path=${encodeURIComponent(filePath)}`);
+      const data = await res.json();
+      if (!data.error && data.url) window.open(data.url, "_blank");
     } catch {
       // Dégradation silencieuse.
     }
@@ -521,6 +532,7 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
           totalCents,
           vatRatePercent,
           stripeLink: stripeLink || null,
+          htmlContent: html,
         }),
       });
       const data = await res.json();
@@ -693,18 +705,30 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
                             const invoice = invoicesByReference[summary.reference];
                             if (!invoice) return <span className="text-[11px] text-[#86868b]">Pas facturé</span>;
                             return (
-                              <button
-                                type="button"
-                                onClick={() => toggleInvoicePaid(invoice)}
-                                className={`rounded-full px-2 py-0.5 text-[11px] font-medium transition ${
-                                  invoice.paid
-                                    ? "bg-green-100 text-green-700 hover:bg-green-200"
-                                    : "bg-amber-100 text-amber-700 hover:bg-amber-200"
-                                }`}
-                                title={invoice.paid ? "Marquer non payée" : "Marquer payée"}
-                              >
-                                {invoice.paid ? "Payée" : "Facturée"}
-                              </button>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleInvoicePaid(invoice)}
+                                  className={`rounded-full px-2 py-0.5 text-[11px] font-medium transition ${
+                                    invoice.paid
+                                      ? "bg-green-100 text-green-700 hover:bg-green-200"
+                                      : "bg-amber-100 text-amber-700 hover:bg-amber-200"
+                                  }`}
+                                  title={invoice.paid ? "Marquer non payée" : "Marquer payée"}
+                                >
+                                  {invoice.paid ? "Payée" : "Facturée"}
+                                </button>
+                                {invoice.file_path && (
+                                  <button
+                                    type="button"
+                                    onClick={() => viewInvoice(invoice.file_path as string)}
+                                    className="text-[11px] font-medium text-[#0071e3] hover:underline"
+                                    title="Voir la facture enregistrée"
+                                  >
+                                    Voir
+                                  </button>
+                                )}
+                              </div>
                             );
                           })()}
                         </td>
