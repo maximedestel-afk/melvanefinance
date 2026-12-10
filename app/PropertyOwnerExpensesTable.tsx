@@ -330,10 +330,10 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
       <div class="totals">
         <div class="line small"><span>Total HT</span><span>${escapeHtml(formatEuros(groupChargesHtCents / 100))}</span></div>
         <div class="line small"><span>TVA (${vatRatePercent}%)</span><span>${escapeHtml(formatEuros(groupChargesVatCents / 100))}</span></div>
-        <div class="line"><span>${hasRefund ? "TOTAL DÛ" : "Total TTC"}</span><span>${escapeHtml(formatEuros(group.chargesCents / 100))}</span></div>
+        <div class="line"><span>Total TTC</span><span>${escapeHtml(formatEuros(group.chargesCents / 100))}</span></div>
         ${
           hasRefund
-            ? `<div class="line small"><span>Paiement client</span><span>${escapeHtml(formatEuros(group.refundsCents / 100))}</span></div>
+            ? `<div class="line small"><span>Paiement reçu</span><span>${escapeHtml(formatEuros(group.refundsCents / 100))}</span></div>
         <div class="line"><span>Reste à payer</span><span>${escapeHtml(formatEuros(group.totalCents / 100))}</span></div>`
             : ""
         }
@@ -692,7 +692,7 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
                           </tr>
                           <tr className="border-b border-black/[0.08] font-semibold text-[#1d1d1f]">
                             <td className="py-1.5 pl-3 pr-2" colSpan={4}>
-                              TOTAL DÛ
+                              Total TTC
                             </td>
                             <td className="py-1.5 pl-2 pr-3 text-right tabular-nums">
                               <Money cents={group.chargesCents} bold />
@@ -700,7 +700,7 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
                           </tr>
                           <tr className="border-b border-black/[0.08] bg-black/[0.015] text-[#6e6e73]">
                             <td className="py-1 pl-3 pr-2" colSpan={4}></td>
-                            <td className="py-1 px-2 text-right">Paiement client</td>
+                            <td className="py-1 px-2 text-right">Paiement reçu</td>
                             <td className="py-1 pl-2 pr-3 text-right tabular-nums">
                               <Money cents={group.refundsCents} />
                             </td>
@@ -735,7 +735,7 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
                 </tr>
                 <tr className="border-b border-black/[0.08] bg-black/[0.015] text-[#1d1d1f]">
                   <td className="py-1.5 pl-3 pr-2 font-semibold" colSpan={4}>
-                    TOTAL DÛ ({filteredRows.length} écriture{filteredRows.length !== 1 ? "s" : ""} sur{" "}
+                    Total TTC ({filteredRows.length} écriture{filteredRows.length !== 1 ? "s" : ""} sur{" "}
                     {ownerGroups.length} propriétaire{ownerGroups.length !== 1 ? "s" : ""})
                   </td>
                   <td className="py-1.5 pl-2 pr-3 text-right tabular-nums">
@@ -746,7 +746,7 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
                   <>
                     <tr className="border-b border-black/[0.08] bg-black/[0.015] text-[#6e6e73]">
                       <td className="py-1 pl-3 pr-2" colSpan={4}></td>
-                      <td className="py-1 px-2 text-right">Paiement client</td>
+                      <td className="py-1 px-2 text-right">Paiement reçu</td>
                       <td className="py-1 pl-2 pr-3 text-right tabular-nums">
                         <Money cents={totalRefundsCents} />
                       </td>
