@@ -1,0 +1,490 @@
+"use client";
+
+import { Fragment, useMemo, useState } from "react";
+import { formatEuros, MONTH_LABELS_SHORT, todayIso } from "@/lib/format";
+import type { OwnerBilledExpenseEntry } from "@/lib/vrplatform";
+
+interface PropertyOption {
+  id: string;
+  reference: string;
+  name: string | null;
+  ownerEmail: string | null;
+  ownerLastName: string | null;
+  ownerFirstName: string | null;
+}
+
+function Money({ cents, bold = false }: { cents: number; bold?: boolean }) {
+  return <span className={bold ? "font-semibold" : undefined}>{formatEuros(cents / 100)}</span>;
+}
+
+function formatDate(iso: string): string {
+  const d = new Date(`${iso}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString("fr-FR", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" });
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function escapeCsvField(value: string): string {
+  if (/[,"\n]/.test(value)) return `"${value.replace(/"/g, '""')}"`;
+  return value;
+}
+
+function ownerLabel(opt: PropertyOption | undefined): string {
+  if (!opt) return "Propriétaire inconnu";
+  const name = [opt.ownerFirstName, opt.ownerLastName].filter(Boolean).join(" ").trim();
+  return name || opt.ownerEmail || "Propriétaire inconnu";
+}
+
+interface OwnerGroup {
+  ownerKey: string;
+  ownerName: string;
+  references: string[];
+  rows: OwnerBilledExpenseEntry[];
+  totalCents: number;
+}
+
+export function PropertyOwnerExpensesTable({ properties }: { properties: PropertyOption[] }) {
+  const currentYear = new Date().getFullYear();
+  const years = Array.from({ length: 6 }, (_, i) => currentYear - 4 + i);
+
+  const [year, setYear] = useState(currentYear);
+  const [selectedMonths, setSelectedMonths] = useState<number[]>([new Date().getMonth() + 1]);
+  const [showPeriodPicker, setShowPeriodPicker] = useState(false);
+  const [rows, setRows] = useState<OwnerBilledExpenseEntry[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [expandedOwners, setExpandedOwners] = useState<Set<string>>(new Set());
+
+  const propertyByReference = useMemo(() => {
+    const map = new Map<string, PropertyOption>();
+    for (const p of properties) map.set(p.reference, p);
+    return map;
+  }, [properties]);
+
+  function toggleOwner(ownerKey: string) {
+    setExpandedOwners((prev) => {
+      const next = new Set(prev);
+      if (next.has(ownerKey)) next.delete(ownerKey);
+      else next.add(ownerKey);
+      return next;
+    });
+  }
+
+  function toggleMonth(month: number) {
+    setSelectedMonths((prev) =>
+      prev.includes(month) ? prev.filter((m) => m !== month) : [...prev, month].sort((a, b) => a - b)
+    );
+  }
+
+  async function load() {
+    if (selectedMonths.length === 0) {
+      setError("Sélectionne au moins un mois.");
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const params = new URLSearchParams({ year: String(year), months: selectedMonths.join(",") });
+      const res = await fetch(`/api/finance/owner-billed-expenses?${params.toString()}`);
+      const data = await res.json();
+      if (data.error) {
+        setError(data.error);
+        setRows(null);
+      } else {
+        setRows(data.rows);
+        setExpandedOwners(new Set());
+      }
+    } catch {
+      setError("Impossible de charger les dépenses.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const ownerGroups = useMemo<OwnerGroup[]>(() => {
+    if (!rows) return [];
+    const byOwner = new Map<string, OwnerGroup>();
+    for (const row of rows) {
+      const property = row.reference ? propertyByReference.get(row.reference) : undefined;
+      const ownerKey = property
+        ? `${property.ownerLastName ?? ""}|${property.ownerFirstName ?? ""}|${property.ownerEmail ?? ""}`.trim() ||
+          `ref:${row.reference}`
+        : `ref:${row.reference ?? "inconnu"}`;
+      let group = byOwner.get(ownerKey);
+      if (!group) {
+        group = { ownerKey, ownerName: ownerLabel(property), references: [], rows: [], totalCents: 0 };
+        byOwner.set(ownerKey, group);
+      }
+      if (row.reference && !group.references.includes(row.reference)) group.references.push(row.reference);
+      group.rows.push(row);
+      group.totalCents += row.cents;
+    }
+    return Array.from(byOwner.values())
+      .map((g) => ({ ...g, rows: [...g.rows].sort((a, b) => a.date.localeCompare(b.date)) }))
+      .sort((a, b) => b.totalCents - a.totalCents);
+  }, [rows, propertyByReference]);
+
+  const totalCents = rows ? rows.reduce((sum, r) => sum + r.cents, 0) : 0;
+
+  const periodLabel =
+    selectedMonths.length === 12
+      ? `Année complète ${year}`
+      : `${selectedMonths.map((m) => MONTH_LABELS_SHORT[m - 1]).join(", ")} ${year}`;
+
+  const periodSummary = selectedMonths.length === 0 ? "Aucun mois" : periodLabel;
+
+  function exportCsv() {
+    if (!rows || rows.length === 0) return;
+    const header = ["Propriétaire", "Bien", "Date", "Compte", "Description", "Montant (€)"];
+    const lines = [header.join(",")];
+    for (const group of ownerGroups) {
+      for (const row of group.rows) {
+        lines.push(
+          [
+            escapeCsvField(group.ownerName),
+            escapeCsvField(row.reference ?? "—"),
+            row.date,
+            escapeCsvField(row.accountName),
+            escapeCsvField(row.description ?? ""),
+            (row.cents / 100).toFixed(2).replace(".", ","),
+          ].join(",")
+        );
+      }
+    }
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `facturation-clients-${year}-${selectedMonths.join("-")}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  /** Une facture par propriétaire (page dédiée, saut de page entre chaque),
+   * même style que le relevé fournisseur (en-tête société, bloc infos,
+   * tableau, total) — ouverte dans un nouvel onglet avec le dialogue
+   * d'impression déjà lancé. */
+  function exportInvoicesPdf() {
+    if (ownerGroups.length === 0) return;
+    const issueDate = formatDate(todayIso());
+    const refSuffix = `${year}${selectedMonths.map((m) => String(m).padStart(2, "0")).join("")}`;
+
+    const pagesHtml = ownerGroups
+      .map((group, index) => {
+        const rowsHtml = group.rows
+          .map(
+            (row) => `
+            <tr>
+              <td>${escapeHtml(row.reference ?? "—")}</td>
+              <td class="num nowrap">${formatDate(row.date)}</td>
+              <td class="nowrap">${escapeHtml(row.accountName)}</td>
+              <td>${escapeHtml(row.description ?? "—")}</td>
+              <td class="num">${escapeHtml(formatEuros(row.cents / 100))}</td>
+            </tr>`
+          )
+          .join("");
+
+        return `
+  <div class="page">
+    <div class="header">
+      <div class="mark"><svg viewBox="0 0 24 24"><path d="M12 3 2 12h3v8h5v-6h4v6h5v-8h3z"/></svg></div>
+      <div class="company">
+        <strong>Melvane by Design</strong><br />
+        20-22 Wenlock Road<br />
+        London N1 7GU, Royaume-Uni<br />
+        melvanebydesign@gmail.com
+      </div>
+    </div>
+
+    <h1>Facture dépenses</h1>
+    <p class="subtitle">Dépenses refacturées, markup inclus</p>
+
+    <div class="infobox">
+      <div><div class="label">Propriétaire</div><div class="value">${escapeHtml(group.ownerName)}</div></div>
+      <div><div class="label">Bien${group.references.length > 1 ? "s" : ""}</div><div class="value">${escapeHtml(
+          group.references.join(", ") || "—"
+        )}</div></div>
+      <div><div class="label">Période</div><div class="value">${escapeHtml(periodLabel)}</div></div>
+      <div><div class="label">Référence</div><div class="value">FACT-${escapeHtml(refSuffix)}-${String(index + 1).padStart(2, "0")}</div></div>
+      <div><div class="label">Date</div><div class="value">${escapeHtml(issueDate)}</div></div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Bien</th>
+          <th class="num">Date</th>
+          <th>Compte</th>
+          <th>Description</th>
+          <th class="num">Montant</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+      </tbody>
+    </table>
+
+    <div class="totals">
+      <div class="line"><span>Total dû</span><span>${escapeHtml(formatEuros(group.totalCents / 100))}</span></div>
+    </div>
+
+    <p class="footnote">
+      Facture générée le ${issueDate} — ${group.rows.length} ligne${group.rows.length !== 1 ? "s" : ""}.
+    </p>
+  </div>`;
+      })
+      .join("");
+
+    const html = `<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<title>Factures dépenses clients — ${escapeHtml(periodLabel)}</title>
+<style>
+  * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    color: #1d1d1f;
+    margin: 0;
+  }
+  .page { padding: 48px 56px; page-break-after: always; }
+  .page:last-child { page-break-after: auto; }
+  .header { display: flex; justify-content: space-between; align-items: flex-start; }
+  .mark {
+    width: 40px; height: 40px; border-radius: 10px; background: #1d1d1f;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .mark svg { width: 20px; height: 20px; fill: #fff; }
+  .company { text-align: right; font-size: 12px; color: #6e6e73; line-height: 1.5; }
+  .company strong { color: #1d1d1f; font-size: 13px; }
+  h1 { font-size: 40px; font-weight: 700; margin: 40px 0 4px; }
+  .subtitle { color: #6e6e73; font-size: 14px; margin: 0 0 24px; }
+  .infobox {
+    display: flex; flex-wrap: wrap; gap: 24px; background: #f5f5f7; border-radius: 12px;
+    padding: 16px 20px; margin-bottom: 28px;
+  }
+  .infobox div { flex: 1; min-width: 110px; }
+  .infobox .label { font-size: 10px; letter-spacing: 0.04em; color: #86868b; text-transform: uppercase; }
+  .infobox .value { font-size: 14px; font-weight: 600; margin-top: 2px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  thead th {
+    text-align: left; font-size: 10px; letter-spacing: 0.04em; color: #86868b;
+    text-transform: uppercase; padding: 0 12px 8px 0; border-bottom: 1px solid #e5e5ea;
+  }
+  thead th.num, td.num { text-align: right; }
+  td.nowrap, th.num { white-space: nowrap; }
+  tbody td { padding: 10px 12px 10px 0; border-bottom: 1px solid #f0f0f2; font-size: 13px; vertical-align: top; }
+  .totals { margin-top: 20px; display: flex; justify-content: flex-end; }
+  .totals .line {
+    display: flex; justify-content: space-between; gap: 40px; width: 260px;
+    padding: 10px 0; font-size: 18px; font-weight: 700; border-top: 2px solid #1d1d1f;
+  }
+  .footnote { margin-top: 48px; font-size: 11px; color: #86868b; line-height: 1.5; }
+  @media print {
+    .page { padding: 0 32px; }
+    @page { margin: 24px; }
+  }
+</style>
+</head>
+<body>
+  ${pagesHtml}
+</body>
+</html>`;
+
+    const printWindow = window.open("", "_blank");
+    if (!printWindow) return;
+    printWindow.document.open();
+    printWindow.document.write(html);
+    printWindow.document.close();
+    printWindow.focus();
+    printWindow.onload = () => printWindow.print();
+  }
+
+  return (
+    <div className="space-y-4">
+      <p className="text-[13px] text-[#6e6e73]">
+        Dépenses facturées aux propriétaires (markup inclus) sur le mois choisi — une facture par propriétaire, tous
+        ses biens regroupés.
+      </p>
+
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => setShowPeriodPicker((v) => !v)}
+            className="flex items-center gap-2 rounded-[10px] border-2 border-[#0071e3] bg-white px-3 py-2 text-[13px] font-medium text-[#0071e3] transition hover:bg-[#0071e3]/5"
+          >
+            📅 {periodSummary}
+            <span aria-hidden className={`transition-transform ${showPeriodPicker ? "rotate-180" : ""}`}>
+              ▾
+            </span>
+          </button>
+          {showPeriodPicker && (
+            <div className="absolute left-0 top-full z-10 mt-1.5 w-max rounded-[12px] border border-black/10 bg-white p-3.5 shadow-[0_8px_24px_rgba(0,0,0,0.12)]">
+              <div>
+                <label className="field-label" htmlFor="owner-expenses-year">
+                  Année
+                </label>
+                <select
+                  id="owner-expenses-year"
+                  value={year}
+                  onChange={(e) => setYear(Number.parseInt(e.target.value, 10))}
+                  className="mt-1 rounded-[10px] border border-black/10 bg-white px-3 py-2 text-[14px] text-[#1d1d1f] shadow-[0_1px_2px_rgba(0,0,0,0.04)] focus:border-[#0071e3] focus:outline-none focus:ring-[3px] focus:ring-[#0071e3]/15"
+                >
+                  {years.map((y) => (
+                    <option key={y} value={y}>
+                      {y}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="mt-3">
+                <span className="field-label">Mois</span>
+                <div className="mt-1 flex flex-wrap gap-1 max-w-[280px]">
+                  {MONTH_LABELS_SHORT.map((label, i) => {
+                    const month = i + 1;
+                    const active = selectedMonths.includes(month);
+                    return (
+                      <button
+                        key={label}
+                        type="button"
+                        onClick={() => toggleMonth(month)}
+                        className={`rounded-[8px] border px-2.5 py-1.5 text-[13px] font-medium transition ${
+                          active
+                            ? "border-[#0071e3] bg-[#0071e3] text-white"
+                            : "border-black/10 bg-white text-[#1d1d1f] hover:bg-black/[0.04]"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowPeriodPicker(false)}
+                className="mt-3 w-full rounded-[8px] bg-[#0071e3] px-3 py-1.5 text-[13px] font-medium text-white transition hover:bg-[#0071e3]/90"
+              >
+                Valider
+              </button>
+            </div>
+          )}
+        </div>
+
+        <button type="button" onClick={load} disabled={loading} className="btn-secondary btn-sm">
+          {loading ? "Chargement…" : rows ? "Actualiser" : "Charger"}
+        </button>
+
+        {rows && rows.length > 0 && (
+          <>
+            <button type="button" onClick={exportCsv} className="btn-secondary btn-sm">
+              Exporter (CSV)
+            </button>
+            <button type="button" onClick={exportInvoicesPdf} className="btn-secondary btn-sm">
+              Exporter factures (PDF)
+            </button>
+          </>
+        )}
+      </div>
+
+      {error && <p className="text-[13px] text-red-600">{error}</p>}
+
+      {rows && rows.length === 0 && !loading && !error && (
+        <p className="text-[13px] text-[#6e6e73]">Aucune dépense facturée à un propriétaire sur cette période.</p>
+      )}
+
+      {rows && rows.length > 0 && !loading && !error && (
+        <div className="overflow-hidden rounded-[14px] border border-black/[0.06]">
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-[12px]">
+              <thead>
+                <tr className="border-b border-black/[0.08] bg-black/[0.015]">
+                  <th className="py-1.5 pl-3 pr-2 text-left text-[11px] font-medium text-[#86868b]">Propriétaire</th>
+                  <th className="py-1.5 px-2 text-left text-[11px] font-medium text-[#86868b]">Bien</th>
+                  <th className="py-1.5 px-2 text-left text-[11px] font-medium text-[#86868b]">Date</th>
+                  <th className="py-1.5 px-2 text-left text-[11px] font-medium text-[#86868b]">Compte</th>
+                  <th className="py-1.5 px-2 text-left text-[11px] font-medium text-[#86868b]">Description</th>
+                  <th className="py-1.5 pl-2 pr-3 text-right text-[11px] font-medium text-[#86868b]">Montant</th>
+                </tr>
+              </thead>
+              <tbody>
+                {ownerGroups.map((group) => {
+                  const expanded = expandedOwners.has(group.ownerKey);
+                  return (
+                    <Fragment key={group.ownerKey}>
+                      <tr
+                        className="cursor-pointer border-b border-black/[0.04] bg-[#f5f5f7] transition hover:bg-[#ebebed]"
+                        onClick={() => toggleOwner(group.ownerKey)}
+                      >
+                        <td className="py-1.5 pl-3 pr-2 font-semibold text-[#1d1d1f]">
+                          <span aria-hidden className={`mr-1.5 inline-block transition-transform ${expanded ? "rotate-90" : ""}`}>
+                            ▸
+                          </span>
+                          {group.ownerName}
+                        </td>
+                        <td className="py-1.5 px-2 text-[#6e6e73]">{group.references.join(", ") || "—"}</td>
+                        <td className="py-1.5 px-2"></td>
+                        <td className="py-1.5 px-2"></td>
+                        <td className="py-1.5 px-2 text-[#6e6e73]">
+                          {group.rows.length} écriture{group.rows.length !== 1 ? "s" : ""}
+                        </td>
+                        <td className="py-1.5 pl-2 pr-3 text-right tabular-nums font-semibold text-[#1d1d1f]">
+                          <Money cents={group.totalCents} bold />
+                        </td>
+                      </tr>
+                      {expanded &&
+                        group.rows.map((row, rowIndex) => (
+                          <tr
+                            key={`${group.ownerKey}-${row.date}-${rowIndex}`}
+                            className={`border-b border-black/[0.04] last:border-b-0 ${
+                              rowIndex % 2 === 0 ? "bg-white" : "bg-[#f0f6fd]"
+                            }`}
+                          >
+                            <td className="py-1.5 pl-3 pr-2"></td>
+                            <td className="py-1.5 px-2 font-medium text-[#1d1d1f]">{row.reference || "—"}</td>
+                            <td className="py-1.5 px-2 text-[#1d1d1f]">{formatDate(row.date)}</td>
+                            <td className="py-1.5 px-2 text-[#1d1d1f]">{row.accountName}</td>
+                            <td className="py-1.5 px-2 text-[#1d1d1f]">
+                              {row.description || <span className="text-[#6e6e73]">—</span>}
+                            </td>
+                            <td className="py-1.5 pl-2 pr-3 text-right tabular-nums text-[#1d1d1f]">
+                              <Money cents={row.cents} />
+                            </td>
+                          </tr>
+                        ))}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+              <tfoot>
+                <tr className="border-t border-black/[0.08] bg-black/[0.015] font-semibold text-[#1d1d1f]">
+                  <td className="py-1.5 pl-3 pr-2" colSpan={5}>
+                    Total ({rows.length} écriture{rows.length !== 1 ? "s" : ""} sur {ownerGroups.length} propriétaire
+                    {ownerGroups.length !== 1 ? "s" : ""})
+                  </td>
+                  <td className="py-1.5 pl-2 pr-3 text-right tabular-nums">
+                    <Money cents={totalCents} bold />
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {!rows && !loading && !error && (
+        <p className="text-[13px] text-[#6e6e73]">Choisis une année et un ou plusieurs mois, puis charge les données.</p>
+      )}
+    </div>
+  );
+}

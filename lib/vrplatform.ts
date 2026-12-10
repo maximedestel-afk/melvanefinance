@@ -1421,6 +1421,64 @@ export async function getPortfolioManagerExpenseEntries(
   return rows.sort((a, b) => a.date.localeCompare(b.date) || (a.reference ?? "").localeCompare(b.reference ?? ""));
 }
 
+export interface OwnerBilledExpenseEntry {
+  reference: string | null;
+  date: string;
+  accountName: string;
+  description: string | null;
+  /** Positif — montant dû par le propriétaire, markup inclus (le markup est
+   * posté comme une ligne distincte "... Markup (Expense)" sur le MÊME
+   * compte de dépense, party = "owners" également — voir le commentaire sur
+   * VrPlatformExpenseJournalEntry.party). */
+  cents: number;
+  transactionId: string | null;
+  txnCode: string | null;
+}
+
+/** Toutes les écritures côté "owners" des comptes de dépense réellement
+ * facturables (MANAGER_EXPENSE_ACCOUNT_IDS — Maintenance, Delivery,
+ * Supplies...), sur le portefeuille entier, pour des mois donnés d'une
+ * année — sert à facturer les propriétaires pour leurs dépenses du mois,
+ * markup inclus. PAS EXPENSE_ACCOUNT_IDS (qui inclut aussi les frais
+ * récurrents de réconciliation owner statement — Transfer Fees, VRBO comm
+ * share...) : on ne veut que les vraies dépenses ponctuelles refacturables,
+ * même liste que addListingManagerExpense mais côté propriétaire plutôt que
+ * manager. */
+export async function getPortfolioOwnerBilledExpenseEntries(
+  properties: PortfolioProperty[],
+  year: number,
+  months: number[]
+): Promise<OwnerBilledExpenseEntry[]> {
+  const listings = await listVrPlatformListings();
+  const listingsByName = new Map(listings.map((l) => [l.name.trim().toLowerCase(), l]));
+
+  const referenceByListingId = new Map<string, string>();
+  for (const property of properties) {
+    const references = [property.reference, ...property.extraVrplatformReferences];
+    const { listingIds } = resolveListingIds(references, listingsByName);
+    for (const listingId of listingIds) referenceByListingId.set(listingId, property.reference);
+  }
+
+  const rows: OwnerBilledExpenseEntry[] = [];
+  for (const entry of await getExpenseJournalEntries(String(year), "owners", undefined, MANAGER_EXPENSE_ACCOUNT_IDS)) {
+    const month = Number(entry.txnAt.slice(5, 7));
+    if (!months.includes(month)) continue;
+    if (entry.centTotal <= 0) continue;
+    const listingId = entry.listingId ?? null;
+    rows.push({
+      reference: (listingId && referenceByListingId.get(listingId)) || null,
+      date: entry.txnAt.slice(0, 10),
+      accountName: entry.account?.name ?? "Autre",
+      description: entry.description ?? null,
+      cents: entry.centTotal,
+      transactionId: entry.transactionId ?? null,
+      txnCode: entry.txnCode ?? null,
+    });
+  }
+
+  return rows.sort((a, b) => a.date.localeCompare(b.date) || (a.reference ?? "").localeCompare(b.reference ?? ""));
+}
+
 interface VrPlatformBankRecordListItem {
   id: string;
   description: string | null;
