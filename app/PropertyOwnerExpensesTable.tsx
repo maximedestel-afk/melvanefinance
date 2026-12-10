@@ -2,7 +2,6 @@
 
 import { Fragment, useMemo, useState } from "react";
 import { formatEuros, MONTH_LABELS_SHORT, todayIso } from "@/lib/format";
-import { MELVANE_LOGO_DATA_URI } from "@/lib/pdfLogo";
 import type { OwnerBilledExpenseEntry } from "@/lib/vrplatform";
 
 interface PropertyOption {
@@ -218,10 +217,12 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
   }
 
   /** Une facture par propriétaire (page dédiée, saut de page entre chaque),
-   * même style que le relevé fournisseur (en-tête société, bloc infos,
-   * tableau, total) — ouverte dans un nouvel onglet avec le dialogue
-   * d'impression déjà lancé. Récupère d'abord l'adresse Guesty de chaque
-   * bien facturé (affichée sous "Bien(s)" dans le bloc infos). */
+   * au modèle fourni par l'utilisateur (facture FLAT100 réelle, voir
+   * Facture-INV202611-10) : en-tête FLAT100 / destinataire, tableau
+   * Libellé/Quantité/Prix unitaire HT/TVA/Total HT avec bandeau saumon,
+   * bloc échéance + totaux, mentions légales et IBAN en pied de page —
+   * ouverte dans un nouvel onglet avec le dialogue d'impression déjà
+   * lancé. Récupère d'abord l'adresse Guesty de chaque bien facturé. */
   async function exportInvoicesPdf() {
     if (ownerGroups.length === 0) return;
     setPdfLoading(true);
@@ -242,19 +243,25 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
 
     const pagesHtml = ownerGroups
       .map((group, index) => {
+        const invoiceRef = `FACT${escapeHtml(refSuffix)}-${String(index + 1).padStart(2, "0")}`;
         const rowsHtml = group.rows
-          .map(
-            (row) => `
+          .map((row) => {
+            const { htCents } = splitTtc(row.cents, vatRatePercent);
+            const label = `${escapeHtml(row.description || row.accountName)}${
+              row.txnCode ? ` <span class="muted">(${escapeHtml(row.txnCode)})</span>` : ""
+            }`;
+            return `
             <tr>
-              <td>${escapeHtml(row.reference ?? "—")}</td>
-              <td class="num nowrap">${formatDate(row.date)}</td>
-              <td class="nowrap">${escapeHtml(row.accountName)}</td>
-              <td>${escapeHtml(row.description ?? "—")}${
-                row.txnCode ? ` <span class="muted">(${escapeHtml(row.txnCode)})</span>` : ""
-              }</td>
-              <td class="num">${escapeHtml(formatEuros(row.cents / 100))}</td>
-            </tr>`
-          )
+              <td>${label}<div class="subline">${escapeHtml(row.reference ?? "—")} · ${formatDate(row.date)}</div></td>
+              <td class="num">1</td>
+              <td class="num nowrap">${escapeHtml(formatEuros(htCents / 100))}</td>
+              <td class="num nowrap">${vatRatePercent.toString().replace(".", ",")} %</td>
+              <td class="num nowrap">
+                ${escapeHtml(formatEuros(htCents / 100))}
+                <div class="subline right">${escapeHtml(formatEuros(row.cents / 100))} TTC</div>
+              </td>
+            </tr>`;
+          })
           .join("");
         const { htCents: groupHtCents, vatCents: groupVatCents } = splitTtc(group.totalCents, vatRatePercent);
         const hasRefund = group.refundsCents !== 0;
@@ -262,48 +269,42 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
         return `
   <div class="page">
     <div class="header">
-      <img class="logo" src="${MELVANE_LOGO_DATA_URI}" alt="FLAT100" />
-      <div class="company">
-        <strong>FLAT100</strong><br />
-        Société par actions simplifiée<br />
-        40 Rue des Blancs Manteaux<br />
-        75004 Paris, France<br />
-        SIREN 943 152 736 · SIRET 943 152 736 00014<br />
-        TVA FR36943152736<br />
-        Représentant : Maxime Destel
+      <div class="brand">
+        <div class="brand-name">FLAT<span class="accent">100</span></div>
+        <div class="company">
+          40 Rue des Blancs Manteaux<br />
+          75004 Paris, France
+        </div>
+      </div>
+      <div class="recipient">
+        <div class="recipient-name">${escapeHtml(group.ownerName)}</div>
+        <div class="company">
+          ${
+            group.references
+              .map((reference) => {
+                const address = addressByReference[reference];
+                return `${escapeHtml(reference)} — ${escapeHtml(address || "adresse non trouvée")}`;
+              })
+              .join("<br />") || "—"
+          }
+        </div>
       </div>
     </div>
 
-    <h1>Facture dépenses</h1>
-    <p class="subtitle">Dépenses refacturées</p>
-
-    <div class="infobox">
-      <div><div class="label">Propriétaire</div><div class="value">${escapeHtml(group.ownerName)}</div></div>
-      <div><div class="label">Bien${group.references.length > 1 ? "s" : ""}</div><div class="value">${escapeHtml(
-          group.references.join(", ") || "—"
-        )}</div></div>
-      <div><div class="label">Période</div><div class="value">${escapeHtml(periodLabel)}</div></div>
-      <div><div class="label">Référence</div><div class="value">FACT-${escapeHtml(refSuffix)}-${String(index + 1).padStart(2, "0")}</div></div>
-      <div><div class="label">Date</div><div class="value">${escapeHtml(issueDate)}</div></div>
-    </div>
-
-    <div class="addresses">
-      ${group.references
-        .map((reference) => {
-          const address = addressByReference[reference];
-          return `<div><strong>${escapeHtml(reference)}</strong> — ${escapeHtml(address || "adresse non trouvée")}</div>`;
-        })
-        .join("")}
+    <h1>Facture ${invoiceRef}</h1>
+    <div class="meta-row">
+      <span>Dépenses refacturées — ${escapeHtml(periodLabel)}</span>
+      <span>Émise le ${issueDate}</span>
     </div>
 
     <table>
       <thead>
         <tr>
-          <th>Bien</th>
-          <th class="num">Date</th>
-          <th>Compte</th>
-          <th>Description</th>
-          <th class="num">Montant TTC</th>
+          <th>Libellé</th>
+          <th class="num">Quantité</th>
+          <th class="num">Prix unitaire HT</th>
+          <th class="num">TVA</th>
+          <th class="num">Total HT</th>
         </tr>
       </thead>
       <tbody>
@@ -311,8 +312,12 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
       </tbody>
     </table>
 
-    <div class="totals">
-      <div class="block">
+    <div class="bottom">
+      <div class="due">
+        <span class="due-pill">📅 Échéance de paiement</span>
+        <p>À réception.</p>
+      </div>
+      <div class="totals">
         ${
           hasRefund
             ? `<div class="line small"><span>Sous-total charges</span><span>${escapeHtml(formatEuros(group.chargesCents / 100))}</span></div>
@@ -321,13 +326,37 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
         }
         <div class="line small"><span>Total HT</span><span>${escapeHtml(formatEuros(groupHtCents / 100))}</span></div>
         <div class="line small"><span>TVA (${vatRatePercent}%)</span><span>${escapeHtml(formatEuros(groupVatCents / 100))}</span></div>
-        <div class="line"><span>Reste à payer</span><span>${escapeHtml(formatEuros(group.totalCents / 100))}</span></div>
+        <div class="line"><span>Total TTC</span><span>${escapeHtml(formatEuros(group.totalCents / 100))}</span></div>
       </div>
     </div>
 
-    <p class="footnote">
-      Facture générée le ${issueDate} — ${group.rows.length} ligne${group.rows.length !== 1 ? "s" : ""}.
-    </p>
+    <div class="terms">
+      <strong>Termes et conditions</strong>
+      <p>Cette facture concerne uniquement de la prestation de service.</p>
+      <p>
+        En cas de retard de paiement, seront exigibles, conformément au code de commerce, une indemnité calculée sur
+        la base de trois fois le taux de l'intérêt légal en vigueur ainsi qu'une indemnité forfaitaire pour frais de
+        recouvrement de 40€.
+      </p>
+      <p>Pas d'escompte en cas de paiement anticipé.</p>
+    </div>
+
+    <div class="doc-footer">
+      <div>
+        <strong>FLAT100</strong><br />
+        SASU au capital de 1000 €<br />
+        SIRET : 94315273600014<br />
+        RCS PARIS : 943152736<br />
+        N° TVA Intracom. : FR36943152736
+      </div>
+      <div>
+        <strong>Mode de paiement</strong><br />
+        IBAN : FR76 1695 8000 0150 9177 0424 049<br />
+        BIC : QNTO FR P1 XXX
+      </div>
+    </div>
+
+    <p class="pagefoot">Facture ${invoiceRef} • 1/1</p>
   </div>`;
       })
       .join("");
@@ -347,31 +376,33 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
   .page { padding: 48px 56px; page-break-after: always; }
   .page:last-child { page-break-after: auto; }
   .header { display: flex; justify-content: space-between; align-items: flex-start; }
-  .logo { height: 44px; width: auto; }
-  .company { text-align: right; font-size: 12px; color: #6e6e73; line-height: 1.5; }
-  .company strong { color: #1d1d1f; font-size: 13px; }
-  h1 { font-size: 40px; font-weight: 700; margin: 40px 0 4px; }
-  .subtitle { color: #6e6e73; font-size: 14px; margin: 0 0 24px; }
-  .infobox {
-    display: flex; flex-wrap: wrap; gap: 24px; background: #f5f5f7; border-radius: 12px;
-    padding: 16px 20px; margin-bottom: 28px;
+  .brand-name { font-size: 15px; font-weight: 700; letter-spacing: 0.01em; }
+  .accent { color: #c0564a; }
+  .company { margin-top: 6px; font-size: 12px; color: #6e6e73; line-height: 1.5; }
+  .recipient { text-align: right; }
+  .recipient-name { font-size: 15px; font-weight: 700; }
+  h1 { font-size: 28px; font-weight: 700; margin: 36px 0 10px; }
+  .meta-row {
+    display: flex; justify-content: space-between; font-size: 13px; color: #6e6e73; margin-bottom: 22px;
   }
-  .infobox div { flex: 1; min-width: 110px; }
-  .infobox .label { font-size: 10px; letter-spacing: 0.04em; color: #86868b; text-transform: uppercase; }
-  .infobox .value { font-size: 14px; font-weight: 600; margin-top: 2px; }
-  .addresses { font-size: 12px; color: #6e6e73; margin: -16px 0 20px; line-height: 1.5; }
-  .addresses strong { color: #1d1d1f; }
-  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; border-radius: 10px; overflow: hidden; }
   thead th {
-    text-align: left; font-size: 10px; letter-spacing: 0.04em; color: #86868b;
-    text-transform: uppercase; padding: 0 12px 8px 0; border-bottom: 1px solid #e5e5ea;
+    text-align: left; font-size: 11px; font-weight: 700; color: #1d1d1f;
+    background: #fbe2de; padding: 10px 14px;
   }
   thead th.num, td.num { text-align: right; }
-  td.nowrap, th.num { white-space: nowrap; }
-  tbody td { padding: 10px 12px 10px 0; border-bottom: 1px solid #f0f0f2; font-size: 13px; vertical-align: top; }
+  tbody tr:nth-child(odd) { background: #f7f8fa; }
+  tbody td { padding: 12px 14px; font-size: 13px; vertical-align: top; }
+  .subline { margin-top: 3px; font-size: 11px; color: #86868b; }
+  .subline.right { text-align: right; }
   .muted { color: #86868b; font-size: 12px; }
-  .totals { margin-top: 20px; display: flex; justify-content: flex-end; }
-  .totals .block { width: 260px; }
+  .bottom { display: flex; justify-content: space-between; align-items: flex-start; margin-top: 28px; gap: 24px; }
+  .due-pill {
+    display: inline-block; background: #fbe2de; color: #8a3a2e; font-weight: 700; font-size: 12px;
+    border-radius: 999px; padding: 6px 14px;
+  }
+  .due p { margin: 10px 0 0; font-size: 13px; color: #1d1d1f; }
+  .totals { width: 260px; }
   .line {
     display: flex; justify-content: space-between; gap: 40px;
     padding: 10px 0; font-size: 18px; font-weight: 700; border-top: 2px solid #1d1d1f;
@@ -379,7 +410,15 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
   .line.small {
     font-size: 13px; font-weight: 500; color: #6e6e73; border-top: none; padding: 4px 0;
   }
-  .footnote { margin-top: 48px; font-size: 11px; color: #86868b; line-height: 1.5; }
+  .terms { margin-top: 48px; font-size: 11px; color: #86868b; line-height: 1.5; }
+  .terms strong { display: block; color: #1d1d1f; font-size: 12px; margin-bottom: 4px; }
+  .terms p { margin: 2px 0; }
+  .doc-footer {
+    display: flex; justify-content: space-between; gap: 24px; margin-top: 40px; padding-top: 16px;
+    border-top: 1px solid #e5e5ea; font-size: 11px; color: #6e6e73; line-height: 1.6;
+  }
+  .doc-footer strong { color: #1d1d1f; }
+  .pagefoot { margin-top: 16px; text-align: right; font-size: 10px; color: #86868b; }
   @media print {
     .page { padding: 0 32px; }
     @page { margin: 24px; }
