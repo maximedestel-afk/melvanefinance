@@ -64,6 +64,19 @@ interface PropertyExpenseSummary {
   totalCents: number;
 }
 
+/** Facture déjà générée et enregistrée (table owner_invoices) pour un bien
+ * sur la période en cours — une par (bien, année, mois), mise à jour si
+ * régénérée, paid/paidAt conservés d'une génération à l'autre. */
+interface OwnerInvoiceRecord {
+  id: string;
+  property_reference: string;
+  invoice_ref: string;
+  issue_date: string;
+  total_cents: number;
+  paid: boolean;
+  paid_at: string | null;
+}
+
 export function PropertyOwnerExpensesTable({ properties }: { properties: PropertyOption[] }) {
   const currentYear = new Date().getFullYear();
   const years = Array.from({ length: 6 }, (_, i) => currentYear - 4 + i);
@@ -83,6 +96,7 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
   // de générer ce PDF précis. Vide pour un bien, sa facture retombe sur
   // l'IBAN/BIC.
   const [stripeLinksByReference, setStripeLinksByReference] = useState<Record<string, string>>({});
+  const [invoicesByReference, setInvoicesByReference] = useState<Record<string, OwnerInvoiceRecord>>({});
 
   const propertyByReference = useMemo(() => {
     const map = new Map<string, PropertyOption>();
@@ -132,6 +146,25 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
     });
   }
 
+  function monthsKey(): string {
+    return selectedMonths.join(",");
+  }
+
+  async function loadInvoices() {
+    try {
+      const params = new URLSearchParams({ year: String(year), months: monthsKey() });
+      const res = await fetch(`/api/finance/owner-invoices?${params.toString()}`);
+      const data = await res.json();
+      if (!data.error) {
+        const byReference: Record<string, OwnerInvoiceRecord> = {};
+        for (const invoice of data.invoices as OwnerInvoiceRecord[]) byReference[invoice.property_reference] = invoice;
+        setInvoicesByReference(byReference);
+      }
+    } catch {
+      // Dégradation silencieuse — le statut facturé/payé reste juste masqué.
+    }
+  }
+
   async function load() {
     if (selectedMonths.length === 0) {
       setError("Sélectionne au moins un mois.");
@@ -140,7 +173,7 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
     setLoading(true);
     setError(null);
     try {
-      const params = new URLSearchParams({ year: String(year), months: selectedMonths.join(",") });
+      const params = new URLSearchParams({ year: String(year), months: monthsKey() });
       const res = await fetch(`/api/finance/owner-billed-expenses?${params.toString()}`);
       const data = await res.json();
       if (data.error) {
@@ -148,11 +181,29 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
         setRows(null);
       } else {
         setRows(data.rows);
+        void loadInvoices();
       }
     } catch {
       setError("Impossible de charger les dépenses.");
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function toggleInvoicePaid(invoice: OwnerInvoiceRecord) {
+    const nextPaid = !invoice.paid;
+    try {
+      const res = await fetch("/api/finance/owner-invoices", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: invoice.id, paid: nextPaid }),
+      });
+      const data = await res.json();
+      if (!data.error) {
+        setInvoicesByReference((prev) => ({ ...prev, [invoice.property_reference]: data.invoice }));
+      }
+    } catch {
+      // Dégradation silencieuse.
     }
   }
 
@@ -260,7 +311,8 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
       // Dégradation silencieuse — la facture se génère quand même, sans adresse.
     }
 
-    const issueDate = formatDate(todayIso());
+    const issueDateIso = todayIso();
+    const issueDate = formatDate(issueDateIso);
     const refSuffix = `${year}${selectedMonths.map((m) => String(m).padStart(2, "0")).join("")}`;
     const invoiceRef = `FACT${refSuffix}-${summary.reference}`;
 
@@ -452,6 +504,31 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
 </body>
 </html>`;
 
+    // Enregistre la facture générée (registre, pas le PDF lui-même) —
+    // upsert sur (bien, année, mois), paid/paidAt conservés si déjà réglée.
+    try {
+      const res = await fetch("/api/finance/owner-invoices", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          propertyReference: summary.reference,
+          year,
+          months: monthsKey(),
+          invoiceRef,
+          issueDate: issueDateIso,
+          chargesCents,
+          refundsCents,
+          totalCents,
+          vatRatePercent,
+          stripeLink: stripeLink || null,
+        }),
+      });
+      const data = await res.json();
+      if (!data.error) setInvoicesByReference((prev) => ({ ...prev, [summary.reference]: data.invoice }));
+    } catch {
+      // Dégradation silencieuse — la facture s'ouvre quand même, juste pas enregistrée.
+    }
+
     const printWindow = window.open("", "_blank");
     setGeneratingReference(null);
     if (!printWindow) return;
@@ -579,7 +656,8 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
                   <th className="py-1.5 pl-3 pr-2 text-left text-[11px] font-medium text-[#86868b]">Bien</th>
                   <th className="py-1.5 px-2 text-left text-[11px] font-medium text-[#86868b]">Propriétaire</th>
                   <th className="py-1.5 px-2 text-left text-[11px] font-medium text-[#86868b]">Écritures</th>
-                  <th className="py-1.5 pl-2 pr-3 text-right text-[11px] font-medium text-[#86868b]">Montant TTC</th>
+                  <th className="py-1.5 px-2 text-right text-[11px] font-medium text-[#86868b]">Montant TTC</th>
+                  <th className="py-1.5 pl-2 pr-3 text-left text-[11px] font-medium text-[#86868b]">Statut</th>
                 </tr>
               </thead>
               <tbody>
@@ -607,8 +685,28 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
                           {summary.rows.length} écriture{summary.rows.length !== 1 ? "s" : ""}
                           {includedCount !== summary.rows.length && ` (${includedCount} incluse${includedCount !== 1 ? "s" : ""})`}
                         </td>
-                        <td className="py-1.5 pl-2 pr-3 text-right tabular-nums font-semibold text-[#1d1d1f]">
+                        <td className="py-1.5 px-2 text-right tabular-nums font-semibold text-[#1d1d1f]">
                           <Money cents={summary.totalCents} bold />
+                        </td>
+                        <td className="py-1.5 pl-2 pr-3" onClick={(e) => e.stopPropagation()}>
+                          {(() => {
+                            const invoice = invoicesByReference[summary.reference];
+                            if (!invoice) return <span className="text-[11px] text-[#86868b]">Pas facturé</span>;
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => toggleInvoicePaid(invoice)}
+                                className={`rounded-full px-2 py-0.5 text-[11px] font-medium transition ${
+                                  invoice.paid
+                                    ? "bg-green-100 text-green-700 hover:bg-green-200"
+                                    : "bg-amber-100 text-amber-700 hover:bg-amber-200"
+                                }`}
+                                title={invoice.paid ? "Marquer non payée" : "Marquer payée"}
+                              >
+                                {invoice.paid ? "Payée" : "Facturée"}
+                              </button>
+                            );
+                          })()}
                         </td>
                       </tr>
                       {expanded && (
@@ -623,7 +721,7 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
                                   index % 2 === 0 ? "bg-white" : "bg-[#f0f6fd]"
                                 }`}
                               >
-                                <td className="py-1.5 pl-3 pr-2" colSpan={2}>
+                                <td className="py-1.5 pl-3 pr-2" colSpan={3}>
                                   <label className="flex items-center gap-1.5 text-[#1d1d1f]">
                                     <input
                                       type="checkbox"
@@ -645,7 +743,7 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
                             );
                           })}
                           <tr className="border-b border-black/[0.08] bg-black/[0.015]">
-                            <td className="py-2 pl-3 pr-3" colSpan={4}>
+                            <td className="py-2 pl-3 pr-3" colSpan={5}>
                               <div className="flex flex-wrap items-center justify-end gap-2">
                                 <label
                                   className="field-label"
@@ -690,9 +788,10 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
                   <td className="py-1.5 pl-3 pr-2" colSpan={3}>
                     Total ({propertySummaries.length} bien{propertySummaries.length !== 1 ? "s" : ""})
                   </td>
-                  <td className="py-1.5 pl-2 pr-3 text-right tabular-nums">
+                  <td className="py-1.5 px-2 text-right tabular-nums">
                     <Money cents={totalCents} bold />
                   </td>
+                  <td className="py-1.5 pl-2 pr-3"></td>
                 </tr>
               </tfoot>
             </table>
