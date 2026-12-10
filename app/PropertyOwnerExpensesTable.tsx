@@ -1,13 +1,15 @@
 "use client";
 
-import { Fragment, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { formatEuros, MONTH_LABELS_SHORT, todayIso } from "@/lib/format";
 import type { OwnerBilledExpenseEntry } from "@/lib/vrplatform";
+import type { RentType } from "@/lib/types";
 
 interface PropertyOption {
   id: string;
   reference: string;
   name: string | null;
+  rentType: RentType | null;
   ownerEmail: string | null;
   ownerLastName: string | null;
   ownerFirstName: string | null;
@@ -50,10 +52,9 @@ function ownerLabel(opt: PropertyOption | undefined): string {
   return name || opt.ownerEmail || "Propriétaire inconnu";
 }
 
-interface OwnerGroup {
-  ownerKey: string;
+interface PropertyExpenseSummary {
+  reference: string;
   ownerName: string;
-  references: string[];
   rows: OwnerBilledExpenseEntry[];
   /** Somme des lignes positives (charges) et des lignes négatives
    * (remboursements) séparément — totalCents = chargesCents + refundsCents
@@ -73,11 +74,8 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
   const [rows, setRows] = useState<OwnerBilledExpenseEntry[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [expandedOwners, setExpandedOwners] = useState<Set<string>>(new Set());
-  const [showProperties, setShowProperties] = useState(false);
-  const [selectedReferences, setSelectedReferences] = useState<string[]>(() => properties.map((p) => p.reference));
   const [vatRatePercent, setVatRatePercent] = useState(20);
-  const [pdfLoading, setPdfLoading] = useState(false);
+  const [generatingReference, setGeneratingReference] = useState<string | null>(null);
 
   const propertyByReference = useMemo(() => {
     const map = new Map<string, PropertyOption>();
@@ -85,29 +83,23 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
     return map;
   }, [properties]);
 
+  // Ces factures ne concernent que les biens en loyer fixe — pour les
+  // autres modèles (variable/conciergerie, fixe + variable), les dépenses
+  // sont déjà prises en compte dans le calcul du revenu reversé au
+  // propriétaire, pas facturées à part.
+  const fixedReferences = useMemo(
+    () => new Set(properties.filter((p) => p.rentType === "fixe").map((p) => p.reference)),
+    [properties]
+  );
+
   const filteredRows = useMemo(() => {
     if (!rows) return null;
-    return rows.filter((r) => r.reference != null && selectedReferences.includes(r.reference));
-  }, [rows, selectedReferences]);
-
-  function toggleOwner(ownerKey: string) {
-    setExpandedOwners((prev) => {
-      const next = new Set(prev);
-      if (next.has(ownerKey)) next.delete(ownerKey);
-      else next.add(ownerKey);
-      return next;
-    });
-  }
+    return rows.filter((r) => r.reference != null && fixedReferences.has(r.reference));
+  }, [rows, fixedReferences]);
 
   function toggleMonth(month: number) {
     setSelectedMonths((prev) =>
       prev.includes(month) ? prev.filter((m) => m !== month) : [...prev, month].sort((a, b) => a - b)
-    );
-  }
-
-  function toggleReference(reference: string) {
-    setSelectedReferences((prev) =>
-      prev.includes(reference) ? prev.filter((r) => r !== reference) : [...prev, reference]
     );
   }
 
@@ -127,7 +119,6 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
         setRows(null);
       } else {
         setRows(data.rows);
-        setExpandedOwners(new Set());
       }
     } catch {
       setError("Impossible de charger les dépenses.");
@@ -136,39 +127,34 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
     }
   }
 
-  const ownerGroups = useMemo<OwnerGroup[]>(() => {
+  const propertySummaries = useMemo<PropertyExpenseSummary[]>(() => {
     if (!filteredRows) return [];
-    const byOwner = new Map<string, OwnerGroup>();
+    const byReference = new Map<string, PropertyExpenseSummary>();
     for (const row of filteredRows) {
-      const property = row.reference ? propertyByReference.get(row.reference) : undefined;
-      const ownerKey = property
-        ? `${property.ownerLastName ?? ""}|${property.ownerFirstName ?? ""}|${property.ownerEmail ?? ""}`.trim() ||
-          `ref:${row.reference}`
-        : `ref:${row.reference ?? "inconnu"}`;
-      let group = byOwner.get(ownerKey);
-      if (!group) {
-        group = { ownerKey, ownerName: ownerLabel(property), references: [], rows: [], chargesCents: 0, refundsCents: 0, totalCents: 0 };
-        byOwner.set(ownerKey, group);
+      const reference = row.reference as string;
+      let summary = byReference.get(reference);
+      if (!summary) {
+        summary = {
+          reference,
+          ownerName: ownerLabel(propertyByReference.get(reference)),
+          rows: [],
+          chargesCents: 0,
+          refundsCents: 0,
+          totalCents: 0,
+        };
+        byReference.set(reference, summary);
       }
-      if (row.reference && !group.references.includes(row.reference)) group.references.push(row.reference);
-      group.rows.push(row);
-      if (row.cents < 0) group.refundsCents += row.cents;
-      else group.chargesCents += row.cents;
-      group.totalCents += row.cents;
+      summary.rows.push(row);
+      if (row.cents < 0) summary.refundsCents += row.cents;
+      else summary.chargesCents += row.cents;
+      summary.totalCents += row.cents;
     }
-    return Array.from(byOwner.values())
-      .map((g) => ({ ...g, rows: [...g.rows].sort((a, b) => a.date.localeCompare(b.date)) }))
-      .sort((a, b) => b.totalCents - a.totalCents);
+    return Array.from(byReference.values())
+      .map((s) => ({ ...s, rows: [...s.rows].sort((a, b) => a.date.localeCompare(b.date)) }))
+      .sort((a, b) => a.reference.localeCompare(b.reference, "fr"));
   }, [filteredRows, propertyByReference]);
 
-  const totalChargesCents = ownerGroups.reduce((sum, g) => sum + g.chargesCents, 0);
-  const totalRefundsCents = ownerGroups.reduce((sum, g) => sum + g.refundsCents, 0);
-  const totalCents = filteredRows ? filteredRows.reduce((sum, r) => sum + r.cents, 0) : 0;
-  // HT/TVA calculés sur le total DÛ (charges brutes, avant remboursement) —
-  // sinon la TVA affichée semble porter sur le net (après déduction), ce
-  // qui ne correspond à rien de facturé. Le remboursement vient ensuite en
-  // déduction, après ce total, pour obtenir le reste à payer.
-  const { htCents: totalChargesHtCents, vatCents: totalChargesVatCents } = splitTtc(totalChargesCents, vatRatePercent);
+  const totalCents = propertySummaries.reduce((sum, s) => sum + s.totalCents, 0);
 
   const periodLabel =
     selectedMonths.length === 12
@@ -178,10 +164,10 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
   const periodSummary = selectedMonths.length === 0 ? "Aucun mois" : periodLabel;
 
   function exportCsv() {
-    if (!filteredRows || filteredRows.length === 0) return;
+    if (propertySummaries.length === 0) return;
     const header = [
-      "Propriétaire",
       "Bien",
+      "Propriétaire",
       "Date",
       "Compte",
       "Type",
@@ -192,13 +178,13 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
       "Montant TTC (€)",
     ];
     const lines = [header.join(",")];
-    for (const group of ownerGroups) {
-      for (const row of group.rows) {
+    for (const summary of propertySummaries) {
+      for (const row of summary.rows) {
         const { htCents, vatCents } = splitTtc(row.cents, vatRatePercent);
         lines.push(
           [
-            escapeCsvField(group.ownerName),
-            escapeCsvField(row.reference ?? "—"),
+            escapeCsvField(summary.reference),
+            escapeCsvField(summary.ownerName),
             row.date,
             escapeCsvField(row.accountName),
             row.cents < 0 ? "Remboursement" : "Charge",
@@ -220,43 +206,37 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
     URL.revokeObjectURL(url);
   }
 
-  /** Une facture par propriétaire (page dédiée, saut de page entre chaque),
-   * au modèle fourni par l'utilisateur (facture FLAT100 réelle, voir
+  /** Facture pour un seul bien (clic sur sa ligne dans le tableau), au
+   * modèle fourni par l'utilisateur (facture FLAT100 réelle, voir
    * Facture-INV202611-10) : en-tête FLAT100 / destinataire, tableau
    * Libellé/Quantité/Prix unitaire HT/TVA/Total HT avec bandeau saumon,
    * bloc échéance + totaux, mentions légales et IBAN en pied de page —
    * ouverte dans un nouvel onglet avec le dialogue d'impression déjà
-   * lancé. Récupère d'abord l'adresse Guesty de chaque bien facturé. */
-  async function exportInvoicesPdf() {
-    if (ownerGroups.length === 0) return;
-    setPdfLoading(true);
-    let addressByReference: Record<string, string | null> = {};
+   * lancé. Récupère d'abord l'adresse Guesty du bien facturé. */
+  async function generateInvoice(summary: PropertyExpenseSummary) {
+    setGeneratingReference(summary.reference);
+    let address: string | null = null;
     try {
-      const allReferences = Array.from(new Set(ownerGroups.flatMap((g) => g.references)));
-      const res = await fetch(`/api/finance/property-addresses?references=${allReferences.join(",")}`);
+      const res = await fetch(`/api/finance/property-addresses?references=${summary.reference}`);
       const data = await res.json();
-      if (!data.error) addressByReference = data.addresses;
+      if (!data.error) address = data.addresses[summary.reference] ?? null;
     } catch {
       // Dégradation silencieuse — la facture se génère quand même, sans adresse.
-    } finally {
-      setPdfLoading(false);
     }
 
     const issueDate = formatDate(todayIso());
     const refSuffix = `${year}${selectedMonths.map((m) => String(m).padStart(2, "0")).join("")}`;
+    const invoiceRef = `FACT${refSuffix}-${summary.reference}`;
 
-    const pagesHtml = ownerGroups
-      .map((group, index) => {
-        const invoiceRef = `FACT${escapeHtml(refSuffix)}-${String(index + 1).padStart(2, "0")}`;
-        const rowsHtml = group.rows
-          .map((row) => {
-            const { htCents } = splitTtc(row.cents, vatRatePercent);
-            const label = `${escapeHtml(row.description || row.accountName)}${
-              row.txnCode ? ` <span class="muted">(${escapeHtml(row.txnCode)})</span>` : ""
-            }`;
-            return `
+    const rowsHtml = summary.rows
+      .map((row) => {
+        const { htCents } = splitTtc(row.cents, vatRatePercent);
+        const label = `${escapeHtml(row.description || row.accountName)}${
+          row.txnCode ? ` <span class="muted">(${escapeHtml(row.txnCode)})</span>` : ""
+        }`;
+        return `
             <tr>
-              <td>${label}<div class="subline">${escapeHtml(row.reference ?? "—")} · ${formatDate(row.date)}</div></td>
+              <td>${label}<div class="subline">${formatDate(row.date)}</div></td>
               <td class="num">1</td>
               <td class="num nowrap">${escapeHtml(formatEuros(htCents / 100))}</td>
               <td class="num nowrap">${vatRatePercent.toString().replace(".", ",")} %</td>
@@ -265,117 +245,20 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
                 <div class="subline right">${escapeHtml(formatEuros(row.cents / 100))} TTC</div>
               </td>
             </tr>`;
-          })
-          .join("");
-        // HT/TVA calculés sur les charges brutes (avant remboursement) —
-        // le remboursement vient en déduction APRÈS le total dû, voir plus
-        // bas, pour que la TVA affichée porte bien sur ce qui est facturé.
-        const { htCents: groupChargesHtCents, vatCents: groupChargesVatCents } = splitTtc(
-          group.chargesCents,
-          vatRatePercent
-        );
-        const hasRefund = group.refundsCents !== 0;
-
-        return `
-  <div class="page">
-    <div class="header">
-      <div class="brand">
-        <div class="brand-name">FLAT<span class="accent">100</span></div>
-        <div class="company">
-          40 Rue des Blancs Manteaux<br />
-          75004 Paris, France
-        </div>
-      </div>
-      <div class="recipient">
-        <div class="recipient-name">${escapeHtml(group.ownerName)}</div>
-        <div class="company">
-          ${
-            group.references
-              .map((reference) => {
-                const address = addressByReference[reference];
-                return `${escapeHtml(reference)} — ${escapeHtml(address || "adresse non trouvée")}`;
-              })
-              .join("<br />") || "—"
-          }
-        </div>
-      </div>
-    </div>
-
-    <h1>Facture ${invoiceRef}</h1>
-    <div class="meta-row">
-      <span>Dépenses refacturées — ${escapeHtml(periodLabel)}</span>
-      <span>Émise le ${issueDate}</span>
-    </div>
-
-    <table>
-      <thead>
-        <tr>
-          <th>Libellé</th>
-          <th class="num">Quantité</th>
-          <th class="num">Prix unitaire HT</th>
-          <th class="num">TVA</th>
-          <th class="num">Total HT</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${rowsHtml}
-      </tbody>
-    </table>
-
-    <div class="bottom">
-      <div class="due">
-        <span class="due-pill">📅 Échéance de paiement</span>
-        <p>À réception.</p>
-      </div>
-      <div class="totals">
-        <div class="line small"><span>Total HT</span><span>${escapeHtml(formatEuros(groupChargesHtCents / 100))}</span></div>
-        <div class="line small"><span>TVA (${vatRatePercent}%)</span><span>${escapeHtml(formatEuros(groupChargesVatCents / 100))}</span></div>
-        <div class="line"><span>Total TTC</span><span>${escapeHtml(formatEuros(group.chargesCents / 100))}</span></div>
-        ${
-          hasRefund
-            ? `<div class="line small"><span>Paiement reçu</span><span>${escapeHtml(formatEuros(group.refundsCents / 100))}</span></div>
-        <div class="line"><span>Reste à payer</span><span>${escapeHtml(formatEuros(group.totalCents / 100))}</span></div>`
-            : ""
-        }
-      </div>
-    </div>
-
-    <div class="terms">
-      <strong>Termes et conditions</strong>
-      <p>Cette facture concerne uniquement de la prestation de service.</p>
-      <p>
-        En cas de retard de paiement, seront exigibles, conformément au code de commerce, une indemnité calculée sur
-        la base de trois fois le taux de l'intérêt légal en vigueur ainsi qu'une indemnité forfaitaire pour frais de
-        recouvrement de 40€.
-      </p>
-      <p>Pas d'escompte en cas de paiement anticipé.</p>
-    </div>
-
-    <div class="doc-footer">
-      <div>
-        <strong>FLAT100</strong><br />
-        SASU au capital de 1000 €<br />
-        SIRET : 94315273600014<br />
-        RCS PARIS : 943152736<br />
-        N° TVA Intracom. : FR36943152736
-      </div>
-      <div>
-        <strong>Mode de paiement</strong><br />
-        IBAN : FR76 1695 8000 0150 9177 0424 049<br />
-        BIC : QNTO FR P1 XXX
-      </div>
-    </div>
-
-    <p class="pagefoot">Facture ${invoiceRef} • 1/1</p>
-  </div>`;
       })
       .join("");
+
+    // HT/TVA calculés sur les charges brutes (avant remboursement) — le
+    // remboursement vient en déduction APRÈS le total dû, pour que la TVA
+    // affichée porte bien sur ce qui est facturé.
+    const { htCents: chargesHtCents, vatCents: chargesVatCents } = splitTtc(summary.chargesCents, vatRatePercent);
+    const hasRefund = summary.refundsCents !== 0;
 
     const html = `<!doctype html>
 <html lang="fr">
 <head>
 <meta charset="utf-8" />
-<title>Factures dépenses clients — ${escapeHtml(periodLabel)}</title>
+<title>Facture ${escapeHtml(invoiceRef)}</title>
 <style>
   * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   body {
@@ -383,8 +266,7 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
     color: #1d1d1f;
     margin: 0;
   }
-  .page { padding: 48px 56px; page-break-after: always; }
-  .page:last-child { page-break-after: auto; }
+  .page { padding: 48px 56px; }
   .header { display: flex; justify-content: space-between; align-items: flex-start; }
   .brand-name { font-size: 15px; font-weight: 700; letter-spacing: 0.01em; }
   .accent { color: #c0564a; }
@@ -436,11 +318,93 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
 </style>
 </head>
 <body>
-  ${pagesHtml}
+  <div class="page">
+    <div class="header">
+      <div class="brand">
+        <div class="brand-name">FLAT<span class="accent">100</span></div>
+        <div class="company">
+          40 Rue des Blancs Manteaux<br />
+          75004 Paris, France
+        </div>
+      </div>
+      <div class="recipient">
+        <div class="recipient-name">${escapeHtml(summary.ownerName)}</div>
+        <div class="company">${escapeHtml(summary.reference)} — ${escapeHtml(address || "adresse non trouvée")}</div>
+      </div>
+    </div>
+
+    <h1>Facture ${escapeHtml(invoiceRef)}</h1>
+    <div class="meta-row">
+      <span>Dépenses refacturées — ${escapeHtml(periodLabel)}</span>
+      <span>Émise le ${issueDate}</span>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Libellé</th>
+          <th class="num">Quantité</th>
+          <th class="num">Prix unitaire HT</th>
+          <th class="num">TVA</th>
+          <th class="num">Total HT</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+      </tbody>
+    </table>
+
+    <div class="bottom">
+      <div class="due">
+        <span class="due-pill">📅 Échéance de paiement</span>
+        <p>À réception.</p>
+      </div>
+      <div class="totals">
+        <div class="line small"><span>Total HT</span><span>${escapeHtml(formatEuros(chargesHtCents / 100))}</span></div>
+        <div class="line small"><span>TVA (${vatRatePercent}%)</span><span>${escapeHtml(formatEuros(chargesVatCents / 100))}</span></div>
+        <div class="line"><span>Total TTC</span><span>${escapeHtml(formatEuros(summary.chargesCents / 100))}</span></div>
+        ${
+          hasRefund
+            ? `<div class="line small"><span>Paiement reçu</span><span>${escapeHtml(formatEuros(summary.refundsCents / 100))}</span></div>
+        <div class="line"><span>Reste à payer</span><span>${escapeHtml(formatEuros(summary.totalCents / 100))}</span></div>`
+            : ""
+        }
+      </div>
+    </div>
+
+    <div class="terms">
+      <strong>Termes et conditions</strong>
+      <p>Cette facture concerne uniquement de la prestation de service.</p>
+      <p>
+        En cas de retard de paiement, seront exigibles, conformément au code de commerce, une indemnité calculée sur
+        la base de trois fois le taux de l'intérêt légal en vigueur ainsi qu'une indemnité forfaitaire pour frais de
+        recouvrement de 40€.
+      </p>
+      <p>Pas d'escompte en cas de paiement anticipé.</p>
+    </div>
+
+    <div class="doc-footer">
+      <div>
+        <strong>FLAT100</strong><br />
+        SASU au capital de 1000 €<br />
+        SIRET : 94315273600014<br />
+        RCS PARIS : 943152736<br />
+        N° TVA Intracom. : FR36943152736
+      </div>
+      <div>
+        <strong>Mode de paiement</strong><br />
+        IBAN : FR76 1695 8000 0150 9177 0424 049<br />
+        BIC : QNTO FR P1 XXX
+      </div>
+    </div>
+
+    <p class="pagefoot">Facture ${escapeHtml(invoiceRef)} • 1/1</p>
+  </div>
 </body>
 </html>`;
 
     const printWindow = window.open("", "_blank");
+    setGeneratingReference(null);
     if (!printWindow) return;
     printWindow.document.open();
     printWindow.document.write(html);
@@ -452,8 +416,8 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
   return (
     <div className="space-y-4">
       <p className="text-[13px] text-[#6e6e73]">
-        Dépenses facturées aux propriétaires sur le mois choisi, remboursements du propriétaire déduits — une
-        facture par propriétaire, tous ses biens regroupés.
+        Dépenses facturées aux propriétaires en loyer fixe sur le mois choisi, remboursements du propriétaire déduits
+        — clique sur un bien pour générer sa facture.
       </p>
 
       <div className="flex flex-wrap items-center gap-3">
@@ -544,223 +508,62 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
           {loading ? "Chargement…" : rows ? "Actualiser" : "Charger"}
         </button>
 
-        {filteredRows && filteredRows.length > 0 && (
-          <>
-            <button type="button" onClick={exportCsv} className="btn-secondary btn-sm">
-              Exporter (CSV)
-            </button>
-            <button type="button" onClick={exportInvoicesPdf} disabled={pdfLoading} className="btn-secondary btn-sm">
-              {pdfLoading ? "Génération…" : "Exporter factures (PDF)"}
-            </button>
-          </>
-        )}
-      </div>
-
-      <div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowProperties((v) => !v)}
-            className="flex items-center gap-2 rounded-[10px] border-2 border-[#0071e3] bg-white px-3 py-2 text-[13px] font-medium text-[#0071e3] transition hover:bg-[#0071e3]/5"
-          >
-            🏠 Choisir les biens ({selectedReferences.length}/{properties.length})
-            <span aria-hidden className={`transition-transform ${showProperties ? "rotate-180" : ""}`}>
-              ▾
-            </span>
+        {propertySummaries.length > 0 && (
+          <button type="button" onClick={exportCsv} className="btn-secondary btn-sm">
+            Exporter (CSV)
           </button>
-        </div>
-        {showProperties && (
-          <>
-            <div className="mt-2 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setSelectedReferences(properties.map((p) => p.reference))}
-                className="text-[12px] font-medium text-[#0071e3] hover:underline"
-              >
-                Tout sélectionner
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelectedReferences([])}
-                className="text-[12px] font-medium text-[#0071e3] hover:underline"
-              >
-                Tout désélectionner
-              </button>
-            </div>
-            <div className="mt-1 grid max-h-56 grid-cols-2 gap-x-4 gap-y-1 overflow-y-auto rounded-[10px] border border-black/10 bg-white p-3 sm:grid-cols-3 md:grid-cols-4">
-              {properties.map((p) => (
-                <label key={p.id} className="flex items-center gap-1.5 text-[13px] text-[#1d1d1f]">
-                  <input
-                    type="checkbox"
-                    checked={selectedReferences.includes(p.reference)}
-                    onChange={() => toggleReference(p.reference)}
-                    className="h-3.5 w-3.5 rounded border-black/20 text-[#0071e3] focus:ring-[#0071e3]/40"
-                  />
-                  {p.reference}
-                </label>
-              ))}
-            </div>
-          </>
         )}
       </div>
 
       {error && <p className="text-[13px] text-red-600">{error}</p>}
 
-      {filteredRows && filteredRows.length === 0 && !loading && !error && (
-        <p className="text-[13px] text-[#6e6e73]">Aucune dépense facturée à un propriétaire sur cette période (pour les biens choisis).</p>
+      {rows && propertySummaries.length === 0 && !loading && !error && (
+        <p className="text-[13px] text-[#6e6e73]">Aucune dépense facturée sur un bien en loyer fixe sur cette période.</p>
       )}
 
-      {filteredRows && filteredRows.length > 0 && !loading && !error && (
+      {propertySummaries.length > 0 && !loading && !error && (
         <div className="overflow-hidden rounded-[14px] border border-black/[0.06]">
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-[12px]">
               <thead>
                 <tr className="border-b border-black/[0.08] bg-black/[0.015]">
-                  <th className="py-1.5 pl-3 pr-2 text-left text-[11px] font-medium text-[#86868b]">Propriétaire</th>
-                  <th className="py-1.5 px-2 text-left text-[11px] font-medium text-[#86868b]">Bien</th>
-                  <th className="py-1.5 px-2 text-left text-[11px] font-medium text-[#86868b]">Date</th>
-                  <th className="py-1.5 px-2 text-left text-[11px] font-medium text-[#86868b]">Compte</th>
-                  <th className="py-1.5 px-2 text-left text-[11px] font-medium text-[#86868b]">Description</th>
+                  <th className="py-1.5 pl-3 pr-2 text-left text-[11px] font-medium text-[#86868b]">Bien</th>
+                  <th className="py-1.5 px-2 text-left text-[11px] font-medium text-[#86868b]">Propriétaire</th>
+                  <th className="py-1.5 px-2 text-left text-[11px] font-medium text-[#86868b]">Écritures</th>
                   <th className="py-1.5 pl-2 pr-3 text-right text-[11px] font-medium text-[#86868b]">Montant TTC</th>
                 </tr>
               </thead>
               <tbody>
-                {ownerGroups.map((group) => {
-                  const expanded = expandedOwners.has(group.ownerKey);
-                  const { htCents: groupChargesHtCents, vatCents: groupChargesVatCents } = splitTtc(
-                    group.chargesCents,
-                    vatRatePercent
-                  );
+                {propertySummaries.map((summary) => {
+                  const generating = generatingReference === summary.reference;
                   return (
-                    <Fragment key={group.ownerKey}>
-                      <tr
-                        className="cursor-pointer border-b border-black/[0.04] bg-[#f5f5f7] transition hover:bg-[#ebebed]"
-                        onClick={() => toggleOwner(group.ownerKey)}
-                      >
-                        <td className="py-1.5 pl-3 pr-2 font-semibold text-[#1d1d1f]">
-                          <span aria-hidden className={`mr-1.5 inline-block transition-transform ${expanded ? "rotate-90" : ""}`}>
-                            ▸
-                          </span>
-                          {group.ownerName}
-                        </td>
-                        <td className="py-1.5 px-2 text-[#6e6e73]">{group.references.join(", ") || "—"}</td>
-                        <td className="py-1.5 px-2"></td>
-                        <td className="py-1.5 px-2"></td>
-                        <td className="py-1.5 px-2 text-[#6e6e73]">
-                          {group.rows.length} écriture{group.rows.length !== 1 ? "s" : ""}
-                        </td>
-                        <td className="py-1.5 pl-2 pr-3 text-right tabular-nums font-semibold text-[#1d1d1f]">
-                          <Money cents={group.totalCents} bold />
-                        </td>
-                      </tr>
-                      {expanded &&
-                        group.rows.map((row, rowIndex) => (
-                          <tr
-                            key={`${group.ownerKey}-${row.date}-${rowIndex}`}
-                            className={`border-b border-black/[0.04] last:border-b-0 ${
-                              rowIndex % 2 === 0 ? "bg-white" : "bg-[#f0f6fd]"
-                            }`}
-                          >
-                            <td className="py-1.5 pl-3 pr-2"></td>
-                            <td className="py-1.5 px-2 font-medium text-[#1d1d1f]">{row.reference || "—"}</td>
-                            <td className="py-1.5 px-2 text-[#1d1d1f]">{formatDate(row.date)}</td>
-                            <td className="py-1.5 px-2 text-[#1d1d1f]">{row.accountName}</td>
-                            <td className="py-1.5 px-2 text-[#1d1d1f]">
-                              {row.description || <span className="text-[#6e6e73]">—</span>}
-                              {row.txnCode && <span className="ml-1 text-[11px] text-[#86868b]">({row.txnCode})</span>}
-                            </td>
-                            <td className="py-1.5 pl-2 pr-3 text-right tabular-nums text-[#1d1d1f]">
-                              <Money cents={row.cents} />
-                            </td>
-                          </tr>
-                        ))}
-                      {expanded && group.refundsCents !== 0 && (
-                        <>
-                          <tr className="border-b border-black/[0.04] bg-black/[0.015] text-[#6e6e73]">
-                            <td className="py-1 pl-3 pr-2" colSpan={4}></td>
-                            <td className="py-1 px-2 text-right">Total HT</td>
-                            <td className="py-1 pl-2 pr-3 text-right tabular-nums">
-                              <Money cents={groupChargesHtCents} />
-                            </td>
-                          </tr>
-                          <tr className="border-b border-black/[0.08] bg-black/[0.015] text-[#6e6e73]">
-                            <td className="py-1 pl-3 pr-2" colSpan={4}></td>
-                            <td className="py-1 px-2 text-right">TVA ({vatRatePercent}%)</td>
-                            <td className="py-1 pl-2 pr-3 text-right tabular-nums">
-                              <Money cents={groupChargesVatCents} />
-                            </td>
-                          </tr>
-                          <tr className="border-b border-black/[0.08] font-semibold text-[#1d1d1f]">
-                            <td className="py-1.5 pl-3 pr-2" colSpan={4}>
-                              Total TTC
-                            </td>
-                            <td className="py-1.5 pl-2 pr-3 text-right tabular-nums">
-                              <Money cents={group.chargesCents} bold />
-                            </td>
-                          </tr>
-                          <tr className="border-b border-black/[0.08] bg-black/[0.015] text-[#6e6e73]">
-                            <td className="py-1 pl-3 pr-2" colSpan={4}></td>
-                            <td className="py-1 px-2 text-right">Paiement reçu</td>
-                            <td className="py-1 pl-2 pr-3 text-right tabular-nums">
-                              <Money cents={group.refundsCents} />
-                            </td>
-                          </tr>
-                          <tr className="border-b border-black/[0.04] font-semibold text-[#1d1d1f]">
-                            <td className="py-1 pl-3 pr-2" colSpan={4}></td>
-                            <td className="py-1 px-2 text-right">Reste à payer</td>
-                            <td className="py-1 pl-2 pr-3 text-right tabular-nums">
-                              <Money cents={group.totalCents} bold />
-                            </td>
-                          </tr>
-                        </>
-                      )}
-                    </Fragment>
+                    <tr
+                      key={summary.reference}
+                      onClick={() => !generating && generateInvoice(summary)}
+                      className="cursor-pointer border-b border-black/[0.04] last:border-b-0 transition hover:bg-[#f0f6fd]"
+                      title="Cliquer pour générer la facture"
+                    >
+                      <td className="py-1.5 pl-3 pr-2 font-medium text-[#1d1d1f]">{summary.reference}</td>
+                      <td className="py-1.5 px-2 text-[#1d1d1f]">{summary.ownerName}</td>
+                      <td className="py-1.5 px-2 text-[#6e6e73]">
+                        {summary.rows.length} écriture{summary.rows.length !== 1 ? "s" : ""}
+                      </td>
+                      <td className="py-1.5 pl-2 pr-3 text-right tabular-nums font-semibold text-[#1d1d1f]">
+                        {generating ? <span className="text-[#6e6e73]">Génération…</span> : <Money cents={summary.totalCents} bold />}
+                      </td>
+                    </tr>
                   );
                 })}
               </tbody>
               <tfoot>
-                <tr className="border-t border-black/[0.08] bg-black/[0.015] text-[#6e6e73]">
-                  <td className="py-1 pl-3 pr-2" colSpan={4}></td>
-                  <td className="py-1 px-2 text-right">Total HT</td>
-                  <td className="py-1 pl-2 pr-3 text-right tabular-nums">
-                    <Money cents={totalChargesHtCents} />
-                  </td>
-                </tr>
-                <tr className="border-b border-black/[0.08] bg-black/[0.015] text-[#6e6e73]">
-                  <td className="py-1 pl-3 pr-2" colSpan={4}></td>
-                  <td className="py-1 px-2 text-right">TVA ({vatRatePercent}%)</td>
-                  <td className="py-1 pl-2 pr-3 text-right tabular-nums">
-                    <Money cents={totalChargesVatCents} />
-                  </td>
-                </tr>
-                <tr className="border-b border-black/[0.08] bg-black/[0.015] text-[#1d1d1f]">
-                  <td className="py-1.5 pl-3 pr-2 font-semibold" colSpan={4}>
-                    Total TTC ({filteredRows.length} écriture{filteredRows.length !== 1 ? "s" : ""} sur{" "}
-                    {ownerGroups.length} propriétaire{ownerGroups.length !== 1 ? "s" : ""})
+                <tr className="border-t border-black/[0.08] bg-black/[0.015] font-semibold text-[#1d1d1f]">
+                  <td className="py-1.5 pl-3 pr-2" colSpan={3}>
+                    Total ({propertySummaries.length} bien{propertySummaries.length !== 1 ? "s" : ""})
                   </td>
                   <td className="py-1.5 pl-2 pr-3 text-right tabular-nums">
-                    <Money cents={totalChargesCents} bold />
+                    <Money cents={totalCents} bold />
                   </td>
                 </tr>
-                {totalRefundsCents !== 0 && (
-                  <>
-                    <tr className="border-b border-black/[0.08] bg-black/[0.015] text-[#6e6e73]">
-                      <td className="py-1 pl-3 pr-2" colSpan={4}></td>
-                      <td className="py-1 px-2 text-right">Paiement reçu</td>
-                      <td className="py-1 pl-2 pr-3 text-right tabular-nums">
-                        <Money cents={totalRefundsCents} />
-                      </td>
-                    </tr>
-                    <tr className="bg-black/[0.015] text-[#1d1d1f]">
-                      <td className="py-1.5 pl-3 pr-2 font-semibold" colSpan={4}>
-                        Reste à payer
-                      </td>
-                      <td className="py-1.5 pl-2 pr-3 text-right tabular-nums">
-                        <Money cents={totalCents} bold />
-                      </td>
-                    </tr>
-                  </>
-                )}
               </tfoot>
             </table>
           </div>
