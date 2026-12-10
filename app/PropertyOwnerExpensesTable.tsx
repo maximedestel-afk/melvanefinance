@@ -13,6 +13,14 @@ interface PropertyOption {
   ownerFirstName: string | null;
 }
 
+/** Montants VRPlatform toujours TTC — HT et TVA recalculés à partir du taux
+ * choisi par l'utilisateur (pas de notion de taux par compte/bien dans
+ * VRPlatform). Arrondi au centime sur le HT, la TVA prend le reste. */
+function splitTtc(ttcCents: number, vatRatePercent: number): { htCents: number; vatCents: number } {
+  const htCents = Math.round(ttcCents / (1 + vatRatePercent / 100));
+  return { htCents, vatCents: ttcCents - htCents };
+}
+
 function Money({ cents, bold = false }: { cents: number; bold?: boolean }) {
   return <span className={bold ? "font-semibold" : undefined}>{formatEuros(cents / 100)}</span>;
 }
@@ -61,12 +69,20 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expandedOwners, setExpandedOwners] = useState<Set<string>>(new Set());
+  const [showProperties, setShowProperties] = useState(false);
+  const [selectedReferences, setSelectedReferences] = useState<string[]>(() => properties.map((p) => p.reference));
+  const [vatRatePercent, setVatRatePercent] = useState(20);
 
   const propertyByReference = useMemo(() => {
     const map = new Map<string, PropertyOption>();
     for (const p of properties) map.set(p.reference, p);
     return map;
   }, [properties]);
+
+  const filteredRows = useMemo(() => {
+    if (!rows) return null;
+    return rows.filter((r) => r.reference != null && selectedReferences.includes(r.reference));
+  }, [rows, selectedReferences]);
 
   function toggleOwner(ownerKey: string) {
     setExpandedOwners((prev) => {
@@ -80,6 +96,12 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
   function toggleMonth(month: number) {
     setSelectedMonths((prev) =>
       prev.includes(month) ? prev.filter((m) => m !== month) : [...prev, month].sort((a, b) => a - b)
+    );
+  }
+
+  function toggleReference(reference: string) {
+    setSelectedReferences((prev) =>
+      prev.includes(reference) ? prev.filter((r) => r !== reference) : [...prev, reference]
     );
   }
 
@@ -109,9 +131,9 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
   }
 
   const ownerGroups = useMemo<OwnerGroup[]>(() => {
-    if (!rows) return [];
+    if (!filteredRows) return [];
     const byOwner = new Map<string, OwnerGroup>();
-    for (const row of rows) {
+    for (const row of filteredRows) {
       const property = row.reference ? propertyByReference.get(row.reference) : undefined;
       const ownerKey = property
         ? `${property.ownerLastName ?? ""}|${property.ownerFirstName ?? ""}|${property.ownerEmail ?? ""}`.trim() ||
@@ -129,9 +151,10 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
     return Array.from(byOwner.values())
       .map((g) => ({ ...g, rows: [...g.rows].sort((a, b) => a.date.localeCompare(b.date)) }))
       .sort((a, b) => b.totalCents - a.totalCents);
-  }, [rows, propertyByReference]);
+  }, [filteredRows, propertyByReference]);
 
-  const totalCents = rows ? rows.reduce((sum, r) => sum + r.cents, 0) : 0;
+  const totalCents = filteredRows ? filteredRows.reduce((sum, r) => sum + r.cents, 0) : 0;
+  const { htCents: totalHtCents, vatCents: totalVatCents } = splitTtc(totalCents, vatRatePercent);
 
   const periodLabel =
     selectedMonths.length === 12
@@ -141,11 +164,21 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
   const periodSummary = selectedMonths.length === 0 ? "Aucun mois" : periodLabel;
 
   function exportCsv() {
-    if (!rows || rows.length === 0) return;
-    const header = ["Propriétaire", "Bien", "Date", "Compte", "Description", "Montant (€)"];
+    if (!filteredRows || filteredRows.length === 0) return;
+    const header = [
+      "Propriétaire",
+      "Bien",
+      "Date",
+      "Compte",
+      "Description",
+      "Montant HT (€)",
+      `TVA ${vatRatePercent}% (€)`,
+      "Montant TTC (€)",
+    ];
     const lines = [header.join(",")];
     for (const group of ownerGroups) {
       for (const row of group.rows) {
+        const { htCents, vatCents } = splitTtc(row.cents, vatRatePercent);
         lines.push(
           [
             escapeCsvField(group.ownerName),
@@ -153,6 +186,8 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
             row.date,
             escapeCsvField(row.accountName),
             escapeCsvField(row.description ?? ""),
+            (htCents / 100).toFixed(2).replace(".", ","),
+            (vatCents / 100).toFixed(2).replace(".", ","),
             (row.cents / 100).toFixed(2).replace(".", ","),
           ].join(",")
         );
@@ -190,6 +225,7 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
             </tr>`
           )
           .join("");
+        const { htCents: groupHtCents, vatCents: groupVatCents } = splitTtc(group.totalCents, vatRatePercent);
 
         return `
   <div class="page">
@@ -223,7 +259,7 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
           <th class="num">Date</th>
           <th>Compte</th>
           <th>Description</th>
-          <th class="num">Montant</th>
+          <th class="num">Montant TTC</th>
         </tr>
       </thead>
       <tbody>
@@ -232,7 +268,11 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
     </table>
 
     <div class="totals">
-      <div class="line"><span>Total dû</span><span>${escapeHtml(formatEuros(group.totalCents / 100))}</span></div>
+      <div class="block">
+        <div class="line small"><span>Total HT</span><span>${escapeHtml(formatEuros(groupHtCents / 100))}</span></div>
+        <div class="line small"><span>TVA (${vatRatePercent}%)</span><span>${escapeHtml(formatEuros(groupVatCents / 100))}</span></div>
+        <div class="line"><span>Total TTC</span><span>${escapeHtml(formatEuros(group.totalCents / 100))}</span></div>
+      </div>
     </div>
 
     <p class="footnote">
@@ -282,9 +322,13 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
   td.nowrap, th.num { white-space: nowrap; }
   tbody td { padding: 10px 12px 10px 0; border-bottom: 1px solid #f0f0f2; font-size: 13px; vertical-align: top; }
   .totals { margin-top: 20px; display: flex; justify-content: flex-end; }
-  .totals .line {
-    display: flex; justify-content: space-between; gap: 40px; width: 260px;
+  .totals .block { width: 260px; }
+  .line {
+    display: flex; justify-content: space-between; gap: 40px;
     padding: 10px 0; font-size: 18px; font-weight: 700; border-top: 2px solid #1d1d1f;
+  }
+  .line.small {
+    font-size: 13px; font-weight: 500; color: #6e6e73; border-top: none; padding: 4px 0;
   }
   .footnote { margin-top: 48px; font-size: 11px; color: #86868b; line-height: 1.5; }
   @media print {
@@ -381,11 +425,28 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
           )}
         </div>
 
+        <div className="flex items-center gap-1.5">
+          <label className="field-label" htmlFor="owner-expenses-vat">
+            Taux de TVA
+          </label>
+          <input
+            id="owner-expenses-vat"
+            type="number"
+            min={0}
+            max={100}
+            step={0.1}
+            value={vatRatePercent}
+            onChange={(e) => setVatRatePercent(Number.parseFloat(e.target.value) || 0)}
+            className="w-16 rounded-[10px] border border-black/10 bg-white px-2 py-2 text-[13px] text-[#1d1d1f] shadow-[0_1px_2px_rgba(0,0,0,0.04)] focus:border-[#0071e3] focus:outline-none focus:ring-[3px] focus:ring-[#0071e3]/15"
+          />
+          <span className="text-[13px] text-[#6e6e73]">% (montants VRPlatform TTC)</span>
+        </div>
+
         <button type="button" onClick={load} disabled={loading} className="btn-secondary btn-sm">
           {loading ? "Chargement…" : rows ? "Actualiser" : "Charger"}
         </button>
 
-        {rows && rows.length > 0 && (
+        {filteredRows && filteredRows.length > 0 && (
           <>
             <button type="button" onClick={exportCsv} className="btn-secondary btn-sm">
               Exporter (CSV)
@@ -397,13 +458,61 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
         )}
       </div>
 
+      <div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowProperties((v) => !v)}
+            className="flex items-center gap-2 rounded-[10px] border-2 border-[#0071e3] bg-white px-3 py-2 text-[13px] font-medium text-[#0071e3] transition hover:bg-[#0071e3]/5"
+          >
+            🏠 Choisir les biens ({selectedReferences.length}/{properties.length})
+            <span aria-hidden className={`transition-transform ${showProperties ? "rotate-180" : ""}`}>
+              ▾
+            </span>
+          </button>
+        </div>
+        {showProperties && (
+          <>
+            <div className="mt-2 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedReferences(properties.map((p) => p.reference))}
+                className="text-[12px] font-medium text-[#0071e3] hover:underline"
+              >
+                Tout sélectionner
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedReferences([])}
+                className="text-[12px] font-medium text-[#0071e3] hover:underline"
+              >
+                Tout désélectionner
+              </button>
+            </div>
+            <div className="mt-1 grid max-h-56 grid-cols-2 gap-x-4 gap-y-1 overflow-y-auto rounded-[10px] border border-black/10 bg-white p-3 sm:grid-cols-3 md:grid-cols-4">
+              {properties.map((p) => (
+                <label key={p.id} className="flex items-center gap-1.5 text-[13px] text-[#1d1d1f]">
+                  <input
+                    type="checkbox"
+                    checked={selectedReferences.includes(p.reference)}
+                    onChange={() => toggleReference(p.reference)}
+                    className="h-3.5 w-3.5 rounded border-black/20 text-[#0071e3] focus:ring-[#0071e3]/40"
+                  />
+                  {p.reference}
+                </label>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+
       {error && <p className="text-[13px] text-red-600">{error}</p>}
 
-      {rows && rows.length === 0 && !loading && !error && (
-        <p className="text-[13px] text-[#6e6e73]">Aucune dépense facturée à un propriétaire sur cette période.</p>
+      {filteredRows && filteredRows.length === 0 && !loading && !error && (
+        <p className="text-[13px] text-[#6e6e73]">Aucune dépense facturée à un propriétaire sur cette période (pour les biens choisis).</p>
       )}
 
-      {rows && rows.length > 0 && !loading && !error && (
+      {filteredRows && filteredRows.length > 0 && !loading && !error && (
         <div className="overflow-hidden rounded-[14px] border border-black/[0.06]">
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-[12px]">
@@ -414,7 +523,7 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
                   <th className="py-1.5 px-2 text-left text-[11px] font-medium text-[#86868b]">Date</th>
                   <th className="py-1.5 px-2 text-left text-[11px] font-medium text-[#86868b]">Compte</th>
                   <th className="py-1.5 px-2 text-left text-[11px] font-medium text-[#86868b]">Description</th>
-                  <th className="py-1.5 pl-2 pr-3 text-right text-[11px] font-medium text-[#86868b]">Montant</th>
+                  <th className="py-1.5 pl-2 pr-3 text-right text-[11px] font-medium text-[#86868b]">Montant TTC</th>
                 </tr>
               </thead>
               <tbody>
@@ -467,10 +576,11 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
                 })}
               </tbody>
               <tfoot>
-                <tr className="border-t border-black/[0.08] bg-black/[0.015] font-semibold text-[#1d1d1f]">
-                  <td className="py-1.5 pl-3 pr-2" colSpan={5}>
-                    Total ({rows.length} écriture{rows.length !== 1 ? "s" : ""} sur {ownerGroups.length} propriétaire
-                    {ownerGroups.length !== 1 ? "s" : ""})
+                <tr className="border-t border-black/[0.08] bg-black/[0.015] text-[#1d1d1f]">
+                  <td className="py-1.5 pl-3 pr-2 font-semibold" colSpan={5}>
+                    Total ({filteredRows.length} écriture{filteredRows.length !== 1 ? "s" : ""} sur{" "}
+                    {ownerGroups.length} propriétaire{ownerGroups.length !== 1 ? "s" : ""}) — HT{" "}
+                    {formatEuros(totalHtCents / 100)} + TVA ({vatRatePercent}%) {formatEuros(totalVatCents / 100)}
                   </td>
                   <td className="py-1.5 pl-2 pr-3 text-right tabular-nums">
                     <Money cents={totalCents} bold />
