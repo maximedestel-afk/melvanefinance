@@ -1426,24 +1426,35 @@ export interface OwnerBilledExpenseEntry {
   date: string;
   accountName: string;
   description: string | null;
-  /** Positif — montant dû par le propriétaire, markup inclus (le markup est
-   * posté comme une ligne distincte "... Markup (Expense)" sur le MÊME
-   * compte de dépense, party = "owners" également — voir le commentaire sur
-   * VrPlatformExpenseJournalEntry.party). */
+  /** Positif — montant dû par le propriétaire, markup déjà inclus dans ce
+   * total (voir MARKUP_SUFFIX ci-dessous : la ligne de markup est fusionnée
+   * dans sa ligne de dépense de base, jamais affichée séparément). */
   cents: number;
   transactionId: string | null;
   txnCode: string | null;
 }
 
+/** Suffixe VRPlatform identifiant la ligne de markup d'une dépense,
+ * toujours postée sur le MÊME compte que la dépense de base, avec la même
+ * description + ce suffixe (ex: "Prise RDV FREE" puis "Prise RDV FREE
+ * Markup (Expense)") — voir getPortfolioOwnerBilledExpenseEntries, qui
+ * fusionne les deux en une seule ligne plutôt que de les afficher à part. */
+const MARKUP_DESCRIPTION_SUFFIX = " Markup (Expense)";
+
 /** Toutes les écritures côté "owners" des comptes de dépense réellement
  * facturables (MANAGER_EXPENSE_ACCOUNT_IDS — Maintenance, Delivery,
  * Supplies...), sur le portefeuille entier, pour des mois donnés d'une
- * année — sert à facturer les propriétaires pour leurs dépenses du mois,
- * markup inclus. PAS EXPENSE_ACCOUNT_IDS (qui inclut aussi les frais
- * récurrents de réconciliation owner statement — Transfer Fees, VRBO comm
- * share...) : on ne veut que les vraies dépenses ponctuelles refacturables,
- * même liste que addListingManagerExpense mais côté propriétaire plutôt que
- * manager. */
+ * année — sert à facturer les propriétaires pour leurs dépenses du mois.
+ * PAS EXPENSE_ACCOUNT_IDS (qui inclut aussi les frais récurrents de
+ * réconciliation owner statement — Transfer Fees, VRBO comm share...) : on
+ * ne veut que les vraies dépenses ponctuelles refacturables, même liste que
+ * addListingManagerExpense mais côté propriétaire plutôt que manager.
+ *
+ * Le markup est posté en ligne distincte sur le même compte (voir
+ * MARKUP_DESCRIPTION_SUFFIX) : on la fusionne ici dans sa ligne de dépense
+ * de base (même bien + même compte + même date + même description une fois
+ * le suffixe retiré) pour que le montant affiché soit le prix TOTAL dû par
+ * le propriétaire, markup inclus, sans ligne "Markup" séparée. */
 export async function getPortfolioOwnerBilledExpenseEntries(
   properties: PortfolioProperty[],
   year: number,
@@ -1459,24 +1470,59 @@ export async function getPortfolioOwnerBilledExpenseEntries(
     for (const listingId of listingIds) referenceByListingId.set(listingId, property.reference);
   }
 
-  const rows: OwnerBilledExpenseEntry[] = [];
+  function mergeKey(listingId: string | null, date: string, accountName: string, baseDescription: string): string {
+    return `${listingId ?? ""}|${date}|${accountName}|${baseDescription}`;
+  }
+
+  const baseRows: (OwnerBilledExpenseEntry & { key: string })[] = [];
+  const markupRows: (OwnerBilledExpenseEntry & { key: string })[] = [];
+
   for (const entry of await getExpenseJournalEntries(String(year), "owners", undefined, MANAGER_EXPENSE_ACCOUNT_IDS)) {
     const month = Number(entry.txnAt.slice(5, 7));
     if (!months.includes(month)) continue;
     if (entry.centTotal <= 0) continue;
+
     const listingId = entry.listingId ?? null;
-    rows.push({
+    const date = entry.txnAt.slice(0, 10);
+    const accountName = entry.account?.name ?? "Autre";
+    const rawDescription = (entry.description ?? "").trim();
+    const isMarkup = rawDescription.endsWith(MARKUP_DESCRIPTION_SUFFIX);
+    const baseDescription = isMarkup
+      ? rawDescription.slice(0, -MARKUP_DESCRIPTION_SUFFIX.length).trim()
+      : rawDescription;
+
+    const row = {
       reference: (listingId && referenceByListingId.get(listingId)) || null,
-      date: entry.txnAt.slice(0, 10),
-      accountName: entry.account?.name ?? "Autre",
-      description: entry.description ?? null,
+      date,
+      accountName,
+      description: baseDescription || null,
       cents: entry.centTotal,
       transactionId: entry.transactionId ?? null,
       txnCode: entry.txnCode ?? null,
-    });
+      key: mergeKey(listingId, date, accountName, baseDescription),
+    };
+    (isMarkup ? markupRows : baseRows).push(row);
   }
 
-  return rows.sort((a, b) => a.date.localeCompare(b.date) || (a.reference ?? "").localeCompare(b.reference ?? ""));
+  const merged = new Map<string, OwnerBilledExpenseEntry>();
+  for (const { key, ...row } of baseRows) {
+    const existing = merged.get(key);
+    if (existing) existing.cents += row.cents;
+    else merged.set(key, row);
+  }
+  // Markup fusionné dans sa dépense de base (même bien/compte/date/
+  // description) — jamais affiché comme ligne séparée. Sans base
+  // correspondante (rare), affiché quand même pour ne pas perdre le
+  // montant, sous l'intitulé de base (sans "Markup (Expense)").
+  for (const { key, ...row } of markupRows) {
+    const existing = merged.get(key);
+    if (existing) existing.cents += row.cents;
+    else merged.set(`unmatched-markup:${key}:${merged.size}`, row);
+  }
+
+  return Array.from(merged.values()).sort(
+    (a, b) => a.date.localeCompare(b.date) || (a.reference ?? "").localeCompare(b.reference ?? "")
+  );
 }
 
 interface VrPlatformBankRecordListItem {
