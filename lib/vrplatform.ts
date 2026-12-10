@@ -1426,9 +1426,12 @@ export interface OwnerBilledExpenseEntry {
   date: string;
   accountName: string;
   description: string | null;
-  /** Positif — montant dû par le propriétaire, markup déjà inclus dans ce
-   * total (voir MARKUP_SUFFIX ci-dessous : la ligne de markup est fusionnée
-   * dans sa ligne de dépense de base, jamais affichée séparément). */
+  /** Montant affiché, signe déjà inversé par rapport à VRPlatform (voir le
+   * commentaire sur getPortfolioOwnerBilledExpenseEntries) : POSITIF pour
+   * une vraie charge due par le propriétaire (markup déjà inclus, voir
+   * MARKUP_DESCRIPTION_SUFFIX), NÉGATIF pour un crédit/remboursement du
+   * propriétaire (ex: remboursement d'un achat cassé) — à déduire du
+   * total. `cents < 0` identifie donc un remboursement pour l'affichage. */
   cents: number;
   transactionId: string | null;
   txnCode: string | null;
@@ -1454,7 +1457,16 @@ const MARKUP_DESCRIPTION_SUFFIX = " Markup (Expense)";
  * MARKUP_DESCRIPTION_SUFFIX) : on la fusionne ici dans sa ligne de dépense
  * de base (même bien + même compte + même date + même description une fois
  * le suffixe retiré) pour que le montant affiché soit le prix TOTAL dû par
- * le propriétaire, markup inclus, sans ligne "Markup" séparée. */
+ * le propriétaire, markup inclus, sans ligne "Markup" séparée.
+ *
+ * Côté VRPlatform, une vraie charge est postée en NÉGATIF et un crédit/
+ * remboursement du propriétaire (ex: casse remboursée) en POSITIF — on
+ * inverse le signe ici (cents = -entry.centTotal) pour afficher les charges
+ * en positif (comme une facture classique) et les remboursements en
+ * négatif, en déduction. On garde TOUTES les lignes quel que soit le signe
+ * (pas de filtre sur centTotal), et uniquement celles rattachées à un
+ * logement (listingId non nul) — une écriture sans bien ne peut pas être
+ * facturée à un propriétaire précis. */
 export async function getPortfolioOwnerBilledExpenseEntries(
   properties: PortfolioProperty[],
   year: number,
@@ -1480,9 +1492,9 @@ export async function getPortfolioOwnerBilledExpenseEntries(
   for (const entry of await getExpenseJournalEntries(String(year), "owners", undefined, MANAGER_EXPENSE_ACCOUNT_IDS)) {
     const month = Number(entry.txnAt.slice(5, 7));
     if (!months.includes(month)) continue;
-    if (entry.centTotal <= 0) continue;
-
     const listingId = entry.listingId ?? null;
+    if (!listingId) continue;
+
     const date = entry.txnAt.slice(0, 10);
     const accountName = entry.account?.name ?? "Autre";
     const rawDescription = (entry.description ?? "").trim();
@@ -1492,11 +1504,11 @@ export async function getPortfolioOwnerBilledExpenseEntries(
       : rawDescription;
 
     const row = {
-      reference: (listingId && referenceByListingId.get(listingId)) || null,
+      reference: referenceByListingId.get(listingId) || null,
       date,
       accountName,
       description: baseDescription || null,
-      cents: entry.centTotal,
+      cents: -entry.centTotal,
       transactionId: entry.transactionId ?? null,
       txnCode: entry.txnCode ?? null,
       key: mergeKey(listingId, date, accountName, baseDescription),

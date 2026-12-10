@@ -170,6 +170,7 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
       "Bien",
       "Date",
       "Compte",
+      "Type",
       "Description",
       "Montant HT (€)",
       `TVA ${vatRatePercent}% (€)`,
@@ -185,6 +186,7 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
             escapeCsvField(row.reference ?? "—"),
             row.date,
             escapeCsvField(row.accountName),
+            row.cents < 0 ? "Remboursement" : "Charge",
             escapeCsvField(row.description ?? ""),
             (htCents / 100).toFixed(2).replace(".", ","),
             (vatCents / 100).toFixed(2).replace(".", ","),
@@ -216,11 +218,11 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
         const rowsHtml = group.rows
           .map(
             (row) => `
-            <tr>
+            <tr${row.cents < 0 ? ' class="credit"' : ""}>
               <td>${escapeHtml(row.reference ?? "—")}</td>
               <td class="num nowrap">${formatDate(row.date)}</td>
               <td class="nowrap">${escapeHtml(row.accountName)}</td>
-              <td>${escapeHtml(row.description ?? "—")}</td>
+              <td>${row.cents < 0 ? '<span class="tag">Remboursement</span> ' : ""}${escapeHtml(row.description ?? "—")}</td>
               <td class="num">${escapeHtml(formatEuros(row.cents / 100))}</td>
             </tr>`
           )
@@ -321,6 +323,11 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
   thead th.num, td.num { text-align: right; }
   td.nowrap, th.num { white-space: nowrap; }
   tbody td { padding: 10px 12px 10px 0; border-bottom: 1px solid #f0f0f2; font-size: 13px; vertical-align: top; }
+  tr.credit td { color: #15803d; }
+  .tag {
+    display: inline-block; background: #dcfce7; color: #15803d; border-radius: 999px;
+    padding: 1px 7px; font-size: 10px; font-weight: 600; margin-right: 4px;
+  }
   .totals { margin-top: 20px; display: flex; justify-content: flex-end; }
   .totals .block { width: 260px; }
   .line {
@@ -354,8 +361,8 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
   return (
     <div className="space-y-4">
       <p className="text-[13px] text-[#6e6e73]">
-        Dépenses facturées aux propriétaires (markup inclus) sur le mois choisi — une facture par propriétaire, tous
-        ses biens regroupés.
+        Dépenses facturées aux propriétaires (markup inclus) sur le mois choisi, remboursements du propriétaire
+        déduits — une facture par propriétaire, tous ses biens regroupés.
       </p>
 
       <div className="flex flex-wrap items-center gap-3">
@@ -564,9 +571,18 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
                             <td className="py-1.5 px-2 text-[#1d1d1f]">{formatDate(row.date)}</td>
                             <td className="py-1.5 px-2 text-[#1d1d1f]">{row.accountName}</td>
                             <td className="py-1.5 px-2 text-[#1d1d1f]">
+                              {row.cents < 0 && (
+                                <span className="mr-1 rounded-full bg-green-100 px-1.5 py-0.5 text-[10px] font-medium text-green-700">
+                                  Remboursement
+                                </span>
+                              )}
                               {row.description || <span className="text-[#6e6e73]">—</span>}
                             </td>
-                            <td className="py-1.5 pl-2 pr-3 text-right tabular-nums text-[#1d1d1f]">
+                            <td
+                              className={`py-1.5 pl-2 pr-3 text-right tabular-nums ${
+                                row.cents < 0 ? "text-green-700" : "text-[#1d1d1f]"
+                              }`}
+                            >
                               <Money cents={row.cents} />
                             </td>
                           </tr>
