@@ -164,7 +164,11 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
   const totalChargesCents = ownerGroups.reduce((sum, g) => sum + g.chargesCents, 0);
   const totalRefundsCents = ownerGroups.reduce((sum, g) => sum + g.refundsCents, 0);
   const totalCents = filteredRows ? filteredRows.reduce((sum, r) => sum + r.cents, 0) : 0;
-  const { htCents: totalHtCents, vatCents: totalVatCents } = splitTtc(totalCents, vatRatePercent);
+  // HT/TVA calculés sur le total DÛ (charges brutes, avant remboursement) —
+  // sinon la TVA affichée semble porter sur le net (après déduction), ce
+  // qui ne correspond à rien de facturé. Le remboursement vient ensuite en
+  // déduction, après ce total, pour obtenir le reste à payer.
+  const { htCents: totalChargesHtCents, vatCents: totalChargesVatCents } = splitTtc(totalChargesCents, vatRatePercent);
 
   const periodLabel =
     selectedMonths.length === 12
@@ -263,7 +267,13 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
             </tr>`;
           })
           .join("");
-        const { htCents: groupHtCents, vatCents: groupVatCents } = splitTtc(group.totalCents, vatRatePercent);
+        // HT/TVA calculés sur les charges brutes (avant remboursement) —
+        // le remboursement vient en déduction APRÈS le total dû, voir plus
+        // bas, pour que la TVA affichée porte bien sur ce qui est facturé.
+        const { htCents: groupChargesHtCents, vatCents: groupChargesVatCents } = splitTtc(
+          group.chargesCents,
+          vatRatePercent
+        );
         const hasRefund = group.refundsCents !== 0;
 
         return `
@@ -318,15 +328,15 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
         <p>À réception.</p>
       </div>
       <div class="totals">
+        <div class="line small"><span>Total HT</span><span>${escapeHtml(formatEuros(groupChargesHtCents / 100))}</span></div>
+        <div class="line small"><span>TVA (${vatRatePercent}%)</span><span>${escapeHtml(formatEuros(groupChargesVatCents / 100))}</span></div>
+        <div class="line"><span>${hasRefund ? "TOTAL DÛ" : "Total TTC"}</span><span>${escapeHtml(formatEuros(group.chargesCents / 100))}</span></div>
         ${
           hasRefund
-            ? `<div class="line small"><span>Sous-total charges</span><span>${escapeHtml(formatEuros(group.chargesCents / 100))}</span></div>
-        <div class="line small"><span>Remboursement</span><span>${escapeHtml(formatEuros(group.refundsCents / 100))}</span></div>`
+            ? `<div class="line small"><span>Paiement client</span><span>${escapeHtml(formatEuros(group.refundsCents / 100))}</span></div>
+        <div class="line"><span>Reste à payer</span><span>${escapeHtml(formatEuros(group.totalCents / 100))}</span></div>`
             : ""
         }
-        <div class="line small"><span>Total HT</span><span>${escapeHtml(formatEuros(groupHtCents / 100))}</span></div>
-        <div class="line small"><span>TVA (${vatRatePercent}%)</span><span>${escapeHtml(formatEuros(groupVatCents / 100))}</span></div>
-        <div class="line"><span>Total TTC</span><span>${escapeHtml(formatEuros(group.totalCents / 100))}</span></div>
       </div>
     </div>
 
@@ -617,6 +627,10 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
               <tbody>
                 {ownerGroups.map((group) => {
                   const expanded = expandedOwners.has(group.ownerKey);
+                  const { htCents: groupChargesHtCents, vatCents: groupChargesVatCents } = splitTtc(
+                    group.chargesCents,
+                    vatRatePercent
+                  );
                   return (
                     <Fragment key={group.ownerKey}>
                       <tr
@@ -664,14 +678,29 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
                         <>
                           <tr className="border-b border-black/[0.04] bg-black/[0.015] text-[#6e6e73]">
                             <td className="py-1 pl-3 pr-2" colSpan={4}></td>
-                            <td className="py-1 px-2 text-right">Sous-total charges</td>
+                            <td className="py-1 px-2 text-right">Total HT</td>
                             <td className="py-1 pl-2 pr-3 text-right tabular-nums">
-                              <Money cents={group.chargesCents} />
+                              <Money cents={groupChargesHtCents} />
                             </td>
                           </tr>
                           <tr className="border-b border-black/[0.08] bg-black/[0.015] text-[#6e6e73]">
                             <td className="py-1 pl-3 pr-2" colSpan={4}></td>
-                            <td className="py-1 px-2 text-right">Remboursement</td>
+                            <td className="py-1 px-2 text-right">TVA ({vatRatePercent}%)</td>
+                            <td className="py-1 pl-2 pr-3 text-right tabular-nums">
+                              <Money cents={groupChargesVatCents} />
+                            </td>
+                          </tr>
+                          <tr className="border-b border-black/[0.08] font-semibold text-[#1d1d1f]">
+                            <td className="py-1.5 pl-3 pr-2" colSpan={4}>
+                              TOTAL DÛ
+                            </td>
+                            <td className="py-1.5 pl-2 pr-3 text-right tabular-nums">
+                              <Money cents={group.chargesCents} bold />
+                            </td>
+                          </tr>
+                          <tr className="border-b border-black/[0.08] bg-black/[0.015] text-[#6e6e73]">
+                            <td className="py-1 pl-3 pr-2" colSpan={4}></td>
+                            <td className="py-1 px-2 text-right">Paiement client</td>
                             <td className="py-1 pl-2 pr-3 text-right tabular-nums">
                               <Money cents={group.refundsCents} />
                             </td>
@@ -690,34 +719,48 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
                 })}
               </tbody>
               <tfoot>
+                <tr className="border-t border-black/[0.08] bg-black/[0.015] text-[#6e6e73]">
+                  <td className="py-1 pl-3 pr-2" colSpan={4}></td>
+                  <td className="py-1 px-2 text-right">Total HT</td>
+                  <td className="py-1 pl-2 pr-3 text-right tabular-nums">
+                    <Money cents={totalChargesHtCents} />
+                  </td>
+                </tr>
+                <tr className="border-b border-black/[0.08] bg-black/[0.015] text-[#6e6e73]">
+                  <td className="py-1 pl-3 pr-2" colSpan={4}></td>
+                  <td className="py-1 px-2 text-right">TVA ({vatRatePercent}%)</td>
+                  <td className="py-1 pl-2 pr-3 text-right tabular-nums">
+                    <Money cents={totalChargesVatCents} />
+                  </td>
+                </tr>
+                <tr className="border-b border-black/[0.08] bg-black/[0.015] text-[#1d1d1f]">
+                  <td className="py-1.5 pl-3 pr-2 font-semibold" colSpan={4}>
+                    TOTAL DÛ ({filteredRows.length} écriture{filteredRows.length !== 1 ? "s" : ""} sur{" "}
+                    {ownerGroups.length} propriétaire{ownerGroups.length !== 1 ? "s" : ""})
+                  </td>
+                  <td className="py-1.5 pl-2 pr-3 text-right tabular-nums">
+                    <Money cents={totalChargesCents} bold />
+                  </td>
+                </tr>
                 {totalRefundsCents !== 0 && (
                   <>
-                    <tr className="border-t border-black/[0.08] bg-black/[0.015] text-[#6e6e73]">
-                      <td className="py-1 pl-3 pr-2" colSpan={4}></td>
-                      <td className="py-1 px-2 text-right">Sous-total charges</td>
-                      <td className="py-1 pl-2 pr-3 text-right tabular-nums">
-                        <Money cents={totalChargesCents} />
-                      </td>
-                    </tr>
                     <tr className="border-b border-black/[0.08] bg-black/[0.015] text-[#6e6e73]">
                       <td className="py-1 pl-3 pr-2" colSpan={4}></td>
-                      <td className="py-1 px-2 text-right">Remboursement</td>
+                      <td className="py-1 px-2 text-right">Paiement client</td>
                       <td className="py-1 pl-2 pr-3 text-right tabular-nums">
                         <Money cents={totalRefundsCents} />
                       </td>
                     </tr>
+                    <tr className="bg-black/[0.015] text-[#1d1d1f]">
+                      <td className="py-1.5 pl-3 pr-2 font-semibold" colSpan={4}>
+                        Reste à payer
+                      </td>
+                      <td className="py-1.5 pl-2 pr-3 text-right tabular-nums">
+                        <Money cents={totalCents} bold />
+                      </td>
+                    </tr>
                   </>
                 )}
-                <tr className={`${totalRefundsCents !== 0 ? "" : "border-t"} border-black/[0.08] bg-black/[0.015] text-[#1d1d1f]`}>
-                  <td className="py-1.5 pl-3 pr-2 font-semibold" colSpan={5}>
-                    Reste à payer ({filteredRows.length} écriture{filteredRows.length !== 1 ? "s" : ""} sur{" "}
-                    {ownerGroups.length} propriétaire{ownerGroups.length !== 1 ? "s" : ""}) — HT{" "}
-                    {formatEuros(totalHtCents / 100)} + TVA ({vatRatePercent}%) {formatEuros(totalVatCents / 100)}
-                  </td>
-                  <td className="py-1.5 pl-2 pr-3 text-right tabular-nums">
-                    <Money cents={totalCents} bold />
-                  </td>
-                </tr>
               </tfoot>
             </table>
           </div>
