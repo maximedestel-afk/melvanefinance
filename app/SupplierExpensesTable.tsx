@@ -2,6 +2,7 @@
 
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { formatEuros, MONTH_LABELS_SHORT, todayIso } from "@/lib/format";
+import { MELVANE_LOGO_DATA_URI } from "@/lib/pdfLogo";
 
 interface VendorContact {
   id: string;
@@ -273,11 +274,7 @@ export function SupplierExpensesTable() {
     padding: 48px 56px;
   }
   .header { display: flex; justify-content: space-between; align-items: flex-start; }
-  .mark {
-    width: 40px; height: 40px; border-radius: 10px; background: #1d1d1f;
-    display: flex; align-items: center; justify-content: center;
-  }
-  .mark svg { width: 20px; height: 20px; fill: #fff; }
+  .logo { height: 44px; width: auto; }
   .company { text-align: right; font-size: 12px; color: #6e6e73; line-height: 1.5; }
   .company strong { color: #1d1d1f; font-size: 13px; }
   h1 { font-size: 40px; font-weight: 700; margin: 40px 0 4px; }
@@ -328,7 +325,7 @@ export function SupplierExpensesTable() {
 </head>
 <body>
   <div class="header">
-    <div class="mark"><svg viewBox="0 0 24 24"><path d="M12 3 2 12h3v8h5v-6h4v6h5v-8h3z"/></svg></div>
+    <img class="logo" src="${MELVANE_LOGO_DATA_URI}" alt="Melvane by Design" />
     <div class="company">
       <strong>Melvane by Design</strong><br />
       20-22 Wenlock Road<br />

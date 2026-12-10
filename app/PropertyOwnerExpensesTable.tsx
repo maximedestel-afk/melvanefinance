@@ -2,6 +2,7 @@
 
 import { Fragment, useMemo, useState } from "react";
 import { formatEuros, MONTH_LABELS_SHORT, todayIso } from "@/lib/format";
+import { MELVANE_LOGO_DATA_URI } from "@/lib/pdfLogo";
 import type { OwnerBilledExpenseEntry } from "@/lib/vrplatform";
 
 interface PropertyOption {
@@ -55,6 +56,11 @@ interface OwnerGroup {
   ownerName: string;
   references: string[];
   rows: OwnerBilledExpenseEntry[];
+  /** Somme des lignes positives (charges) et des lignes négatives
+   * (remboursements) séparément — totalCents = chargesCents + refundsCents
+   * (reste à payer net). */
+  chargesCents: number;
+  refundsCents: number;
   totalCents: number;
 }
 
@@ -72,6 +78,7 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
   const [showProperties, setShowProperties] = useState(false);
   const [selectedReferences, setSelectedReferences] = useState<string[]>(() => properties.map((p) => p.reference));
   const [vatRatePercent, setVatRatePercent] = useState(20);
+  const [pdfLoading, setPdfLoading] = useState(false);
 
   const propertyByReference = useMemo(() => {
     const map = new Map<string, PropertyOption>();
@@ -141,11 +148,13 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
         : `ref:${row.reference ?? "inconnu"}`;
       let group = byOwner.get(ownerKey);
       if (!group) {
-        group = { ownerKey, ownerName: ownerLabel(property), references: [], rows: [], totalCents: 0 };
+        group = { ownerKey, ownerName: ownerLabel(property), references: [], rows: [], chargesCents: 0, refundsCents: 0, totalCents: 0 };
         byOwner.set(ownerKey, group);
       }
       if (row.reference && !group.references.includes(row.reference)) group.references.push(row.reference);
       group.rows.push(row);
+      if (row.cents < 0) group.refundsCents += row.cents;
+      else group.chargesCents += row.cents;
       group.totalCents += row.cents;
     }
     return Array.from(byOwner.values())
@@ -153,6 +162,8 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
       .sort((a, b) => b.totalCents - a.totalCents);
   }, [filteredRows, propertyByReference]);
 
+  const totalChargesCents = ownerGroups.reduce((sum, g) => sum + g.chargesCents, 0);
+  const totalRefundsCents = ownerGroups.reduce((sum, g) => sum + g.refundsCents, 0);
   const totalCents = filteredRows ? filteredRows.reduce((sum, r) => sum + r.cents, 0) : 0;
   const { htCents: totalHtCents, vatCents: totalVatCents } = splitTtc(totalCents, vatRatePercent);
 
@@ -171,6 +182,7 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
       "Date",
       "Compte",
       "Type",
+      "Référence",
       "Description",
       "Montant HT (€)",
       `TVA ${vatRatePercent}% (€)`,
@@ -187,6 +199,7 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
             row.date,
             escapeCsvField(row.accountName),
             row.cents < 0 ? "Remboursement" : "Charge",
+            escapeCsvField(row.txnCode ?? ""),
             escapeCsvField(row.description ?? ""),
             (htCents / 100).toFixed(2).replace(".", ","),
             (vatCents / 100).toFixed(2).replace(".", ","),
@@ -207,9 +220,23 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
   /** Une facture par propriétaire (page dédiée, saut de page entre chaque),
    * même style que le relevé fournisseur (en-tête société, bloc infos,
    * tableau, total) — ouverte dans un nouvel onglet avec le dialogue
-   * d'impression déjà lancé. */
-  function exportInvoicesPdf() {
+   * d'impression déjà lancé. Récupère d'abord l'adresse Guesty de chaque
+   * bien facturé (affichée sous "Bien(s)" dans le bloc infos). */
+  async function exportInvoicesPdf() {
     if (ownerGroups.length === 0) return;
+    setPdfLoading(true);
+    let addressByReference: Record<string, string | null> = {};
+    try {
+      const allReferences = Array.from(new Set(ownerGroups.flatMap((g) => g.references)));
+      const res = await fetch(`/api/finance/property-addresses?references=${allReferences.join(",")}`);
+      const data = await res.json();
+      if (!data.error) addressByReference = data.addresses;
+    } catch {
+      // Dégradation silencieuse — la facture se génère quand même, sans adresse.
+    } finally {
+      setPdfLoading(false);
+    }
+
     const issueDate = formatDate(todayIso());
     const refSuffix = `${year}${selectedMonths.map((m) => String(m).padStart(2, "0")).join("")}`;
 
@@ -218,21 +245,24 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
         const rowsHtml = group.rows
           .map(
             (row) => `
-            <tr${row.cents < 0 ? ' class="credit"' : ""}>
+            <tr>
               <td>${escapeHtml(row.reference ?? "—")}</td>
               <td class="num nowrap">${formatDate(row.date)}</td>
               <td class="nowrap">${escapeHtml(row.accountName)}</td>
-              <td>${row.cents < 0 ? '<span class="tag">Remboursement</span> ' : ""}${escapeHtml(row.description ?? "—")}</td>
+              <td>${escapeHtml(row.description ?? "—")}${
+                row.txnCode ? ` <span class="muted">(${escapeHtml(row.txnCode)})</span>` : ""
+              }</td>
               <td class="num">${escapeHtml(formatEuros(row.cents / 100))}</td>
             </tr>`
           )
           .join("");
         const { htCents: groupHtCents, vatCents: groupVatCents } = splitTtc(group.totalCents, vatRatePercent);
+        const hasRefund = group.refundsCents !== 0;
 
         return `
   <div class="page">
     <div class="header">
-      <div class="mark"><svg viewBox="0 0 24 24"><path d="M12 3 2 12h3v8h5v-6h4v6h5v-8h3z"/></svg></div>
+      <img class="logo" src="${MELVANE_LOGO_DATA_URI}" alt="Melvane by Design" />
       <div class="company">
         <strong>Melvane by Design</strong><br />
         20-22 Wenlock Road<br />
@@ -242,7 +272,7 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
     </div>
 
     <h1>Facture dépenses</h1>
-    <p class="subtitle">Dépenses refacturées, markup inclus</p>
+    <p class="subtitle">Dépenses refacturées</p>
 
     <div class="infobox">
       <div><div class="label">Propriétaire</div><div class="value">${escapeHtml(group.ownerName)}</div></div>
@@ -252,6 +282,15 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
       <div><div class="label">Période</div><div class="value">${escapeHtml(periodLabel)}</div></div>
       <div><div class="label">Référence</div><div class="value">FACT-${escapeHtml(refSuffix)}-${String(index + 1).padStart(2, "0")}</div></div>
       <div><div class="label">Date</div><div class="value">${escapeHtml(issueDate)}</div></div>
+    </div>
+
+    <div class="addresses">
+      ${group.references
+        .map((reference) => {
+          const address = addressByReference[reference];
+          return `<div><strong>${escapeHtml(reference)}</strong> — ${escapeHtml(address || "adresse non trouvée")}</div>`;
+        })
+        .join("")}
     </div>
 
     <table>
@@ -271,9 +310,15 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
 
     <div class="totals">
       <div class="block">
+        ${
+          hasRefund
+            ? `<div class="line small"><span>Sous-total charges</span><span>${escapeHtml(formatEuros(group.chargesCents / 100))}</span></div>
+        <div class="line small"><span>Remboursement</span><span>${escapeHtml(formatEuros(group.refundsCents / 100))}</span></div>`
+            : ""
+        }
         <div class="line small"><span>Total HT</span><span>${escapeHtml(formatEuros(groupHtCents / 100))}</span></div>
         <div class="line small"><span>TVA (${vatRatePercent}%)</span><span>${escapeHtml(formatEuros(groupVatCents / 100))}</span></div>
-        <div class="line"><span>Total TTC</span><span>${escapeHtml(formatEuros(group.totalCents / 100))}</span></div>
+        <div class="line"><span>Reste à payer</span><span>${escapeHtml(formatEuros(group.totalCents / 100))}</span></div>
       </div>
     </div>
 
@@ -299,11 +344,7 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
   .page { padding: 48px 56px; page-break-after: always; }
   .page:last-child { page-break-after: auto; }
   .header { display: flex; justify-content: space-between; align-items: flex-start; }
-  .mark {
-    width: 40px; height: 40px; border-radius: 10px; background: #1d1d1f;
-    display: flex; align-items: center; justify-content: center;
-  }
-  .mark svg { width: 20px; height: 20px; fill: #fff; }
+  .logo { height: 44px; width: auto; }
   .company { text-align: right; font-size: 12px; color: #6e6e73; line-height: 1.5; }
   .company strong { color: #1d1d1f; font-size: 13px; }
   h1 { font-size: 40px; font-weight: 700; margin: 40px 0 4px; }
@@ -315,6 +356,8 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
   .infobox div { flex: 1; min-width: 110px; }
   .infobox .label { font-size: 10px; letter-spacing: 0.04em; color: #86868b; text-transform: uppercase; }
   .infobox .value { font-size: 14px; font-weight: 600; margin-top: 2px; }
+  .addresses { font-size: 12px; color: #6e6e73; margin: -16px 0 20px; line-height: 1.5; }
+  .addresses strong { color: #1d1d1f; }
   table { width: 100%; border-collapse: collapse; margin-top: 8px; }
   thead th {
     text-align: left; font-size: 10px; letter-spacing: 0.04em; color: #86868b;
@@ -323,11 +366,7 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
   thead th.num, td.num { text-align: right; }
   td.nowrap, th.num { white-space: nowrap; }
   tbody td { padding: 10px 12px 10px 0; border-bottom: 1px solid #f0f0f2; font-size: 13px; vertical-align: top; }
-  tr.credit td { color: #15803d; }
-  .tag {
-    display: inline-block; background: #dcfce7; color: #15803d; border-radius: 999px;
-    padding: 1px 7px; font-size: 10px; font-weight: 600; margin-right: 4px;
-  }
+  .muted { color: #86868b; font-size: 12px; }
   .totals { margin-top: 20px; display: flex; justify-content: flex-end; }
   .totals .block { width: 260px; }
   .line {
@@ -361,8 +400,8 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
   return (
     <div className="space-y-4">
       <p className="text-[13px] text-[#6e6e73]">
-        Dépenses facturées aux propriétaires (markup inclus) sur le mois choisi, remboursements du propriétaire
-        déduits — une facture par propriétaire, tous ses biens regroupés.
+        Dépenses facturées aux propriétaires sur le mois choisi, remboursements du propriétaire déduits — une
+        facture par propriétaire, tous ses biens regroupés.
       </p>
 
       <div className="flex flex-wrap items-center gap-3">
@@ -458,8 +497,8 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
             <button type="button" onClick={exportCsv} className="btn-secondary btn-sm">
               Exporter (CSV)
             </button>
-            <button type="button" onClick={exportInvoicesPdf} className="btn-secondary btn-sm">
-              Exporter factures (PDF)
+            <button type="button" onClick={exportInvoicesPdf} disabled={pdfLoading} className="btn-secondary btn-sm">
+              {pdfLoading ? "Génération…" : "Exporter factures (PDF)"}
             </button>
           </>
         )}
@@ -571,30 +610,65 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
                             <td className="py-1.5 px-2 text-[#1d1d1f]">{formatDate(row.date)}</td>
                             <td className="py-1.5 px-2 text-[#1d1d1f]">{row.accountName}</td>
                             <td className="py-1.5 px-2 text-[#1d1d1f]">
-                              {row.cents < 0 && (
-                                <span className="mr-1 rounded-full bg-green-100 px-1.5 py-0.5 text-[10px] font-medium text-green-700">
-                                  Remboursement
-                                </span>
-                              )}
                               {row.description || <span className="text-[#6e6e73]">—</span>}
+                              {row.txnCode && <span className="ml-1 text-[11px] text-[#86868b]">({row.txnCode})</span>}
                             </td>
-                            <td
-                              className={`py-1.5 pl-2 pr-3 text-right tabular-nums ${
-                                row.cents < 0 ? "text-green-700" : "text-[#1d1d1f]"
-                              }`}
-                            >
+                            <td className="py-1.5 pl-2 pr-3 text-right tabular-nums text-[#1d1d1f]">
                               <Money cents={row.cents} />
                             </td>
                           </tr>
                         ))}
+                      {expanded && group.refundsCents !== 0 && (
+                        <>
+                          <tr className="border-b border-black/[0.04] bg-black/[0.015] text-[#6e6e73]">
+                            <td className="py-1 pl-3 pr-2" colSpan={4}></td>
+                            <td className="py-1 px-2 text-right">Sous-total charges</td>
+                            <td className="py-1 pl-2 pr-3 text-right tabular-nums">
+                              <Money cents={group.chargesCents} />
+                            </td>
+                          </tr>
+                          <tr className="border-b border-black/[0.08] bg-black/[0.015] text-[#6e6e73]">
+                            <td className="py-1 pl-3 pr-2" colSpan={4}></td>
+                            <td className="py-1 px-2 text-right">Remboursement</td>
+                            <td className="py-1 pl-2 pr-3 text-right tabular-nums">
+                              <Money cents={group.refundsCents} />
+                            </td>
+                          </tr>
+                          <tr className="border-b border-black/[0.04] font-semibold text-[#1d1d1f]">
+                            <td className="py-1 pl-3 pr-2" colSpan={4}></td>
+                            <td className="py-1 px-2 text-right">Reste à payer</td>
+                            <td className="py-1 pl-2 pr-3 text-right tabular-nums">
+                              <Money cents={group.totalCents} bold />
+                            </td>
+                          </tr>
+                        </>
+                      )}
                     </Fragment>
                   );
                 })}
               </tbody>
               <tfoot>
-                <tr className="border-t border-black/[0.08] bg-black/[0.015] text-[#1d1d1f]">
+                {totalRefundsCents !== 0 && (
+                  <>
+                    <tr className="border-t border-black/[0.08] bg-black/[0.015] text-[#6e6e73]">
+                      <td className="py-1 pl-3 pr-2" colSpan={4}></td>
+                      <td className="py-1 px-2 text-right">Sous-total charges</td>
+                      <td className="py-1 pl-2 pr-3 text-right tabular-nums">
+                        <Money cents={totalChargesCents} />
+                      </td>
+                    </tr>
+                    <tr className="border-b border-black/[0.08] bg-black/[0.015] text-[#6e6e73]">
+                      <td className="py-1 pl-3 pr-2" colSpan={4}></td>
+                      <td className="py-1 px-2 text-right">Remboursement</td>
+                      <td className="py-1 pl-2 pr-3 text-right tabular-nums">
+                        <Money cents={totalRefundsCents} />
+                      </td>
+                    </tr>
+                  </>
+                )}
+                <tr className={`${totalRefundsCents !== 0 ? "" : "border-t"} border-black/[0.08] bg-black/[0.015] text-[#1d1d1f]`}>
                   <td className="py-1.5 pl-3 pr-2 font-semibold" colSpan={5}>
-                    Total ({filteredRows.length} écriture{filteredRows.length !== 1 ? "s" : ""} sur{" "}
+                    Reste à payer ({filteredRows.length} écriture{filteredRows.length !== 1 ? "s" : ""} sur{" "}
                     {ownerGroups.length} propriétaire{ownerGroups.length !== 1 ? "s" : ""}) — HT{" "}
                     {formatEuros(totalHtCents / 100)} + TVA ({vatRatePercent}%) {formatEuros(totalVatCents / 100)}
                   </td>

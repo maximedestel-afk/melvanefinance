@@ -5,6 +5,8 @@
 // VRPlatform (https://api.vrplatform.app) avec une clé d'API "Team or
 // partner backend" (x-api-key + x-team-id) — jamais depuis le client.
 
+import { getGuestyListing, mapWithGuestyConcurrency } from "./guesty";
+
 const API_BASE_URL = "https://api.vrplatform.app";
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
@@ -2549,6 +2551,34 @@ export async function getPortfolioGuestyListingIds(
       listingsByName.get(property.reference.trim().toLowerCase())?.uniqueRef ?? null,
     ])
   );
+}
+
+/** Adresse complète (Guesty address.full) de chaque référence demandée —
+ * un appel /listings partagé pour résoudre les IDs Guesty, puis un appel
+ * Guesty par bien (fields=address uniquement) en concurrence limitée. Sert
+ * aux factures PDF (Facturation clients), qui ont besoin de l'adresse du
+ * bien mais pas du reste de la fiche Guesty. */
+export async function getPropertyAddressesByReference(references: string[]): Promise<Map<string, string | null>> {
+  const listings = await listVrPlatformListings();
+  const listingsByName = new Map(listings.map((l) => [l.name.trim().toLowerCase(), l]));
+
+  const uniqueReferences = Array.from(new Set(references));
+  const addresses = await mapWithGuestyConcurrency(
+    uniqueReferences,
+    async (reference) => {
+      const guestyListingId = listingsByName.get(reference.trim().toLowerCase())?.uniqueRef ?? null;
+      if (!guestyListingId) return null;
+      try {
+        const listing = await getGuestyListing(guestyListingId, ["address"]);
+        return listing.address?.full ?? null;
+      } catch {
+        return null;
+      }
+    },
+    5
+  );
+
+  return new Map(uniqueReferences.map((reference, i) => [reference, addresses[i]]));
 }
 
 export interface PropertyMonthlyResult {
