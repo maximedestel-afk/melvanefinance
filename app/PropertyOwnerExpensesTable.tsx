@@ -78,6 +78,10 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
   const [generatingReference, setGeneratingReference] = useState<string | null>(null);
   const [expandedReferences, setExpandedReferences] = useState<Set<string>>(new Set());
   const [excludedRowKeys, setExcludedRowKeys] = useState<Set<string>>(new Set());
+  // Pas de lien Stripe fixe — il n'existe qu'une fois la facture du mois
+  // définitive, collé ici à la main avant de générer les PDF du mois. Tant
+  // qu'il est vide, la facture retombe sur l'IBAN/BIC.
+  const [stripeLink, setStripeLink] = useState("");
 
   const propertyByReference = useMemo(() => {
     const map = new Map<string, PropertyOption>();
@@ -349,6 +353,7 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
     border-top: 1px solid #e5e5ea; font-size: 11px; color: #6e6e73; line-height: 1.6;
   }
   .doc-footer strong { color: #1d1d1f; }
+  .doc-footer a { color: inherit; }
   .pagefoot { margin-top: 16px; text-align: right; font-size: 10px; color: #86868b; }
   @media print {
     .page { padding: 0 32px; }
@@ -431,8 +436,12 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
       </div>
       <div>
         <strong>Mode de paiement</strong><br />
-        IBAN : FR76 1695 8000 0150 9177 0424 049<br />
-        BIC : QNTO FR P1 XXX
+        ${
+          stripeLink.trim()
+            ? `Payer en ligne : <a href="${escapeHtml(stripeLink.trim())}">${escapeHtml(stripeLink.trim())}</a>`
+            : `IBAN : FR76 1695 8000 0150 9177 0424 049<br />
+        BIC : QNTO FR P1 XXX`
+        }
       </div>
     </div>
 
@@ -540,6 +549,20 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
             className="w-16 rounded-[10px] border border-black/10 bg-white px-2 py-2 text-[13px] text-[#1d1d1f] shadow-[0_1px_2px_rgba(0,0,0,0.04)] focus:border-[#0071e3] focus:outline-none focus:ring-[3px] focus:ring-[#0071e3]/15"
           />
           <span className="text-[13px] text-[#6e6e73]">% (montants VRPlatform TTC)</span>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <label className="field-label" htmlFor="owner-expenses-stripe-link">
+            Lien de paiement Stripe
+          </label>
+          <input
+            id="owner-expenses-stripe-link"
+            type="url"
+            placeholder="https://buy.stripe.com/…"
+            value={stripeLink}
+            onChange={(e) => setStripeLink(e.target.value)}
+            className="w-64 rounded-[10px] border border-black/10 bg-white px-3 py-2 text-[13px] text-[#1d1d1f] shadow-[0_1px_2px_rgba(0,0,0,0.04)] focus:border-[#0071e3] focus:outline-none focus:ring-[3px] focus:ring-[#0071e3]/15"
+          />
         </div>
 
         <button type="button" onClick={load} disabled={loading} className="btn-secondary btn-sm">
