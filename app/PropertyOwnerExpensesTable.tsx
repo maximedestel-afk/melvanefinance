@@ -262,12 +262,15 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
         return `
   <div class="page">
     <div class="header">
-      <img class="logo" src="${MELVANE_LOGO_DATA_URI}" alt="Melvane by Design" />
+      <img class="logo" src="${MELVANE_LOGO_DATA_URI}" alt="FLAT100" />
       <div class="company">
-        <strong>Melvane by Design</strong><br />
-        20-22 Wenlock Road<br />
-        London N1 7GU, Royaume-Uni<br />
-        melvanebydesign@gmail.com
+        <strong>FLAT100</strong><br />
+        Société par actions simplifiée<br />
+        40 Rue des Blancs Manteaux<br />
+        75004 Paris, France<br />
+        SIREN 943 152 736 · SIRET 943 152 736 00014<br />
+        TVA FR36943152736<br />
+        Représentant : Maxime Destel
       </div>
     </div>
 
