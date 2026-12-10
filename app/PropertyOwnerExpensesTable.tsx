@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { formatEuros, MONTH_LABELS_SHORT, todayIso } from "@/lib/format";
 import type { OwnerBilledExpenseEntry } from "@/lib/vrplatform";
 import type { RentType } from "@/lib/types";
@@ -76,6 +76,8 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
   const [error, setError] = useState<string | null>(null);
   const [vatRatePercent, setVatRatePercent] = useState(20);
   const [generatingReference, setGeneratingReference] = useState<string | null>(null);
+  const [expandedReferences, setExpandedReferences] = useState<Set<string>>(new Set());
+  const [excludedRowKeys, setExcludedRowKeys] = useState<Set<string>>(new Set());
 
   const propertyByReference = useMemo(() => {
     const map = new Map<string, PropertyOption>();
@@ -101,6 +103,28 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
     setSelectedMonths((prev) =>
       prev.includes(month) ? prev.filter((m) => m !== month) : [...prev, month].sort((a, b) => a - b)
     );
+  }
+
+  function rowKey(reference: string, index: number): string {
+    return `${reference}#${index}`;
+  }
+
+  function toggleExpanded(reference: string) {
+    setExpandedReferences((prev) => {
+      const next = new Set(prev);
+      if (next.has(reference)) next.delete(reference);
+      else next.add(reference);
+      return next;
+    });
+  }
+
+  function toggleRowIncluded(key: string) {
+    setExcludedRowKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
   }
 
   async function load() {
@@ -214,6 +238,12 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
    * ouverte dans un nouvel onglet avec le dialogue d'impression déjà
    * lancé. Récupère d'abord l'adresse Guesty du bien facturé. */
   async function generateInvoice(summary: PropertyExpenseSummary) {
+    const includedRows = summary.rows.filter((row, index) => !excludedRowKeys.has(rowKey(summary.reference, index)));
+    if (includedRows.length === 0) {
+      setError("Sélectionne au moins une ligne à inclure dans la facture.");
+      return;
+    }
+    setError(null);
     setGeneratingReference(summary.reference);
     let address: string | null = null;
     try {
@@ -228,7 +258,16 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
     const refSuffix = `${year}${selectedMonths.map((m) => String(m).padStart(2, "0")).join("")}`;
     const invoiceRef = `FACT${refSuffix}-${summary.reference}`;
 
-    const rowsHtml = summary.rows
+    // Recalculés sur les seules lignes incluses (cases cochées) — pas sur
+    // le total du bien, qui porte sur toutes les écritures de la période.
+    const chargesCents = includedRows.filter((r) => r.cents > 0).reduce((sum, r) => sum + r.cents, 0);
+    const refundsCents = includedRows.filter((r) => r.cents < 0).reduce((sum, r) => sum + r.cents, 0);
+    const totalCents = chargesCents + refundsCents;
+
+    // Les remboursements (ex: casse remboursée) n'apparaissent pas comme
+    // ligne de dépense — ils sont déduits plus bas sous "Paiement reçu".
+    const rowsHtml = includedRows
+      .filter((row) => row.cents > 0)
       .map((row) => {
         const { htCents } = splitTtc(row.cents, vatRatePercent);
         const label = `${escapeHtml(row.description || row.accountName)}${
@@ -251,8 +290,8 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
     // HT/TVA calculés sur les charges brutes (avant remboursement) — le
     // remboursement vient en déduction APRÈS le total dû, pour que la TVA
     // affichée porte bien sur ce qui est facturé.
-    const { htCents: chargesHtCents, vatCents: chargesVatCents } = splitTtc(summary.chargesCents, vatRatePercent);
-    const hasRefund = summary.refundsCents !== 0;
+    const { htCents: chargesHtCents, vatCents: chargesVatCents } = splitTtc(chargesCents, vatRatePercent);
+    const hasRefund = refundsCents !== 0;
 
     const html = `<!doctype html>
 <html lang="fr">
@@ -362,11 +401,11 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
       <div class="totals">
         <div class="line small"><span>Total HT</span><span>${escapeHtml(formatEuros(chargesHtCents / 100))}</span></div>
         <div class="line small"><span>TVA (${vatRatePercent}%)</span><span>${escapeHtml(formatEuros(chargesVatCents / 100))}</span></div>
-        <div class="line"><span>Total TTC</span><span>${escapeHtml(formatEuros(summary.chargesCents / 100))}</span></div>
+        <div class="line"><span>Total TTC</span><span>${escapeHtml(formatEuros(chargesCents / 100))}</span></div>
         ${
           hasRefund
-            ? `<div class="line small"><span>Paiement reçu</span><span>${escapeHtml(formatEuros(summary.refundsCents / 100))}</span></div>
-        <div class="line"><span>Reste à payer</span><span>${escapeHtml(formatEuros(summary.totalCents / 100))}</span></div>`
+            ? `<div class="line small"><span>Paiement reçu</span><span>${escapeHtml(formatEuros(refundsCents / 100))}</span></div>
+        <div class="line"><span>Reste à payer</span><span>${escapeHtml(formatEuros(totalCents / 100))}</span></div>`
             : ""
         }
       </div>
@@ -536,22 +575,82 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
               <tbody>
                 {propertySummaries.map((summary) => {
                   const generating = generatingReference === summary.reference;
+                  const expanded = expandedReferences.has(summary.reference);
+                  const includedCount = summary.rows.filter(
+                    (_, index) => !excludedRowKeys.has(rowKey(summary.reference, index))
+                  ).length;
                   return (
-                    <tr
-                      key={summary.reference}
-                      onClick={() => !generating && generateInvoice(summary)}
-                      className="cursor-pointer border-b border-black/[0.04] last:border-b-0 transition hover:bg-[#f0f6fd]"
-                      title="Cliquer pour générer la facture"
-                    >
-                      <td className="py-1.5 pl-3 pr-2 font-medium text-[#1d1d1f]">{summary.reference}</td>
-                      <td className="py-1.5 px-2 text-[#1d1d1f]">{summary.ownerName}</td>
-                      <td className="py-1.5 px-2 text-[#6e6e73]">
-                        {summary.rows.length} écriture{summary.rows.length !== 1 ? "s" : ""}
-                      </td>
-                      <td className="py-1.5 pl-2 pr-3 text-right tabular-nums font-semibold text-[#1d1d1f]">
-                        {generating ? <span className="text-[#6e6e73]">Génération…</span> : <Money cents={summary.totalCents} bold />}
-                      </td>
-                    </tr>
+                    <Fragment key={summary.reference}>
+                      <tr
+                        onClick={() => toggleExpanded(summary.reference)}
+                        className="cursor-pointer border-b border-black/[0.04] last:border-b-0 transition hover:bg-[#f0f6fd]"
+                        title="Cliquer pour voir le détail et générer la facture"
+                      >
+                        <td className="py-1.5 pl-3 pr-2 font-medium text-[#1d1d1f]">
+                          <span aria-hidden className={`mr-1.5 inline-block transition-transform ${expanded ? "rotate-90" : ""}`}>
+                            ▸
+                          </span>
+                          {summary.reference}
+                        </td>
+                        <td className="py-1.5 px-2 text-[#1d1d1f]">{summary.ownerName}</td>
+                        <td className="py-1.5 px-2 text-[#6e6e73]">
+                          {summary.rows.length} écriture{summary.rows.length !== 1 ? "s" : ""}
+                          {includedCount !== summary.rows.length && ` (${includedCount} incluse${includedCount !== 1 ? "s" : ""})`}
+                        </td>
+                        <td className="py-1.5 pl-2 pr-3 text-right tabular-nums font-semibold text-[#1d1d1f]">
+                          <Money cents={summary.totalCents} bold />
+                        </td>
+                      </tr>
+                      {expanded && (
+                        <>
+                          {summary.rows.map((row, index) => {
+                            const key = rowKey(summary.reference, index);
+                            const included = !excludedRowKeys.has(key);
+                            return (
+                              <tr
+                                key={key}
+                                className={`border-b border-black/[0.04] last:border-b-0 ${
+                                  index % 2 === 0 ? "bg-white" : "bg-[#f0f6fd]"
+                                }`}
+                              >
+                                <td className="py-1.5 pl-3 pr-2" colSpan={2}>
+                                  <label className="flex items-center gap-1.5 text-[#1d1d1f]">
+                                    <input
+                                      type="checkbox"
+                                      checked={included}
+                                      onChange={() => toggleRowIncluded(key)}
+                                      className="h-3.5 w-3.5 rounded border-black/20 text-[#0071e3] focus:ring-[#0071e3]/40"
+                                    />
+                                    {row.accountName} — {formatDate(row.date)}
+                                  </label>
+                                </td>
+                                <td className="py-1.5 px-2 text-[#1d1d1f]">
+                                  {row.description || <span className="text-[#6e6e73]">—</span>}
+                                  {row.txnCode && <span className="ml-1 text-[11px] text-[#86868b]">({row.txnCode})</span>}
+                                </td>
+                                <td className="py-1.5 pl-2 pr-3 text-right tabular-nums text-[#1d1d1f]">
+                                  <Money cents={row.cents} />
+                                </td>
+                              </tr>
+                            );
+                          })}
+                          <tr className="border-b border-black/[0.08] bg-black/[0.015]">
+                            <td className="py-2 pl-3 pr-3" colSpan={4}>
+                              <div className="flex justify-end">
+                                <button
+                                  type="button"
+                                  onClick={() => !generating && generateInvoice(summary)}
+                                  disabled={generating || includedCount === 0}
+                                  className="btn-secondary btn-sm"
+                                >
+                                  {generating ? "Génération…" : "Générer la facture (PDF)"}
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        </>
+                      )}
+                    </Fragment>
                   );
                 })}
               </tbody>
