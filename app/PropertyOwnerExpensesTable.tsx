@@ -413,7 +413,6 @@ export function PropertyOwnerExpensesTable({ properties }: { properties: Propert
 
     <div class="terms">
       <strong>Termes et conditions</strong>
-      <p>Cette facture concerne uniquement de la prestation de service.</p>
       <p>
         En cas de retard de paiement, seront exigibles, conformément au code de commerce, une indemnité calculée sur
         la base de trois fois le taux de l'intérêt légal en vigueur ainsi qu'une indemnité forfaitaire pour frais de
