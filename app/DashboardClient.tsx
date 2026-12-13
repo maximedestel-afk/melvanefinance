@@ -389,7 +389,7 @@ export function DashboardClient({
 
       <section className={`card space-y-3 p-5 ${tab === "supplier" ? "" : "hidden"}`}>
         <h2 className="text-[18px] font-semibold text-[#1d1d1f]">Supplier</h2>
-        <SupplierExpensesTable />
+        <SupplierExpensesTable properties={properties} />
       </section>
 
       <section className={`card space-y-3 p-5 ${tab === "rent-list" ? "" : "hidden"}`}>

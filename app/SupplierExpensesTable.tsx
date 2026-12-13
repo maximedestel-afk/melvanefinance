@@ -3,6 +3,15 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { formatEuros, MONTH_LABELS_SHORT, todayIso } from "@/lib/format";
 import { MELVANE_LOGO_DATA_URI } from "@/lib/pdfLogo";
+import type { RentType } from "@/lib/types";
+
+interface PropertyOption {
+  id: string;
+  reference: string;
+  tags: string[];
+  rentType: RentType | null;
+  extraVrplatformReferences: string[];
+}
 
 interface VendorContact {
   id: string;
@@ -24,6 +33,12 @@ interface VendorExpenseLine {
 
 type StatusFilter = "unpaid" | "paid" | "both";
 type Mode = "month" | "range";
+
+const RENT_TYPE_LABELS: Record<RentType, string> = {
+  fixe: "Fixe",
+  variable: "Variable",
+  fixe_variable: "Fixe + variable",
+};
 
 const STATUS_LABELS: Record<VendorExpenseLine["paidStatus"], string> = {
   unpaid: "Non payé",
@@ -58,9 +73,17 @@ function escapeHtml(value: string): string {
     .replace(/"/g, "&quot;");
 }
 
-export function SupplierExpensesTable() {
+export function SupplierExpensesTable({ properties: unsortedProperties }: { properties: PropertyOption[] }) {
   const currentYear = new Date().getFullYear();
   const years = Array.from({ length: 6 }, (_, i) => currentYear - 4 + i);
+  const allProperties = useMemo(
+    () => [...unsortedProperties].sort((a, b) => a.reference.localeCompare(b.reference, "fr")),
+    [unsortedProperties]
+  );
+  const allTags = useMemo(
+    () => Array.from(new Set(allProperties.flatMap((p) => p.tags))).sort((a, b) => a.localeCompare(b, "fr")),
+    [allProperties]
+  );
 
   const [vendors, setVendors] = useState<VendorContact[] | null>(null);
   const [vendorsError, setVendorsError] = useState<string | null>(null);
@@ -74,10 +97,67 @@ export function SupplierExpensesTable() {
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("unpaid");
 
+  const [selectedPropertyIds, setSelectedPropertyIds] = useState<string[]>(() => allProperties.map((p) => p.id));
+  const [showProperties, setShowProperties] = useState(false);
+  const [tagFilters, setTagFilters] = useState<Record<string, "include" | "exclude">>({});
+  const [selectedRentTypes, setSelectedRentTypes] = useState<RentType[]>([]);
+
   const [expenses, setExpenses] = useState<VendorExpenseLine[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expandedAccounts, setExpandedAccounts] = useState<Set<string>>(new Set());
+
+  const includedTags = useMemo(
+    () => Object.entries(tagFilters).filter(([, mode]) => mode === "include").map(([tag]) => tag),
+    [tagFilters]
+  );
+  const excludedTags = useMemo(
+    () => Object.entries(tagFilters).filter(([, mode]) => mode === "exclude").map(([tag]) => tag),
+    [tagFilters]
+  );
+
+  const matchingProperties = useMemo(() => {
+    return allProperties.filter((p) => {
+      const isSelected = selectedPropertyIds.includes(p.id);
+      const matchesIncluded = includedTags.length === 0 || p.tags.some((t) => includedTags.includes(t));
+      const matchesExcluded = excludedTags.length === 0 || !p.tags.some((t) => excludedTags.includes(t));
+      const matchesRentType = selectedRentTypes.length === 0 || (p.rentType != null && selectedRentTypes.includes(p.rentType));
+      return isSelected && matchesIncluded && matchesExcluded && matchesRentType;
+    });
+  }, [allProperties, selectedPropertyIds, includedTags, excludedTags, selectedRentTypes]);
+
+  // Références VRPlatform (bien lui-même + références supplémentaires,
+  // ex: "14ECO 1") des biens qui passent les filtres — une ligne de
+  // dépense sans bien rattaché (listingRef null, frais général) n'est
+  // jamais masquée par ces filtres.
+  const allowedReferences = useMemo(
+    () => new Set(matchingProperties.flatMap((p) => [p.reference, ...p.extraVrplatformReferences])),
+    [matchingProperties]
+  );
+
+  const visibleExpenses = useMemo(() => {
+    if (!expenses) return null;
+    return expenses.filter((e) => e.listingRef == null || allowedReferences.has(e.listingRef));
+  }, [expenses, allowedReferences]);
+
+  function toggleProperty(id: string) {
+    setSelectedPropertyIds((prev) => (prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id]));
+  }
+
+  // Cycle à trois états par tag : neutre → inclure → exclure → neutre.
+  function cycleTagFilter(tag: string) {
+    setTagFilters((prev) => {
+      const next = { ...prev };
+      if (next[tag] === "include") next[tag] = "exclude";
+      else if (next[tag] === "exclude") delete next[tag];
+      else next[tag] = "include";
+      return next;
+    });
+  }
+
+  function toggleRentType(rentType: RentType) {
+    setSelectedRentTypes((prev) => (prev.includes(rentType) ? prev.filter((t) => t !== rentType) : [...prev, rentType]));
+  }
 
   function toggleAccount(accountName: string) {
     setExpandedAccounts((prev) => {
@@ -139,12 +219,12 @@ export function SupplierExpensesTable() {
     }
   }
 
-  const total = expenses ? expenses.reduce((sum, e) => sum + e.cents, 0) : 0;
+  const total = visibleExpenses ? visibleExpenses.reduce((sum, e) => sum + e.cents, 0) : 0;
 
   const groupsByAccount = useMemo(() => {
-    if (!expenses) return [];
+    if (!visibleExpenses) return [];
     const byAccount = new Map<string, VendorExpenseLine[]>();
-    for (const line of expenses) {
+    for (const line of visibleExpenses) {
       const list = byAccount.get(line.accountName) ?? [];
       list.push(line);
       byAccount.set(line.accountName, list);
@@ -156,7 +236,7 @@ export function SupplierExpensesTable() {
         totalCents: lines.reduce((sum, l) => sum + l.cents, 0),
       }))
       .sort((a, b) => b.totalCents - a.totalCents);
-  }, [expenses]);
+  }, [visibleExpenses]);
 
   /** Export "lisible Excel" (CSV standard virgule, RFC 4180 — les champs
    * contenant une virgule, un guillemet ou un retour à la ligne sont
@@ -164,7 +244,7 @@ export function SupplierExpensesTable() {
    * ligne de facture, groupée par catégorie
    * comme à l'écran. */
   function exportExcel() {
-    if (!expenses || expenses.length === 0) return;
+    if (!visibleExpenses || visibleExpenses.length === 0) return;
     const header = ["Catégorie", "Bien", "Date", "Description", "Réf. paiement", "Statut", "Montant"];
     const rows: string[][] = [header];
     for (const group of groupsByAccount) {
@@ -197,7 +277,7 @@ export function SupplierExpensesTable() {
    * l'utilisateur choisit "Enregistrer en PDF" pour obtenir le fichier. Pas
    * de TVA : les montants sont déjà des dépenses dues, pas une vente. */
   function exportStatementPdf() {
-    if (!expenses || expenses.length === 0) return;
+    if (!visibleExpenses || visibleExpenses.length === 0) return;
     const vendor = (vendors ?? []).find((v) => v.id === vendorId);
     const vendorLabel = vendor?.name ?? vendor?.email ?? "—";
     const periodLabel =
@@ -242,10 +322,10 @@ export function SupplierExpensesTable() {
     // Détail des paiements sous le total — par statut présent dans les
     // lignes exportées, puis solde dû (total moins ce qui est réglé : payé
     // + payé en trop, qui compte comme réglé même si le montant diffère).
-    const paidCents = expenses.filter((e) => e.paidStatus === "paid").reduce((s, e) => s + e.cents, 0);
-    const overpaidCents = expenses.filter((e) => e.paidStatus === "overpaid").reduce((s, e) => s + e.cents, 0);
-    const underpaidCents = expenses.filter((e) => e.paidStatus === "underpaid").reduce((s, e) => s + e.cents, 0);
-    const unpaidCents = expenses.filter((e) => e.paidStatus === "unpaid").reduce((s, e) => s + e.cents, 0);
+    const paidCents = visibleExpenses.filter((e) => e.paidStatus === "paid").reduce((s, e) => s + e.cents, 0);
+    const overpaidCents = visibleExpenses.filter((e) => e.paidStatus === "overpaid").reduce((s, e) => s + e.cents, 0);
+    const underpaidCents = visibleExpenses.filter((e) => e.paidStatus === "underpaid").reduce((s, e) => s + e.cents, 0);
+    const unpaidCents = visibleExpenses.filter((e) => e.paidStatus === "unpaid").reduce((s, e) => s + e.cents, 0);
     const balanceDueCents = total - paidCents - overpaidCents;
     const paymentBreakdown: { label: string; cents: number }[] = [
       { label: "Payé", cents: paidCents },
@@ -375,7 +455,7 @@ export function SupplierExpensesTable() {
   }
 
   <p class="footnote">
-    Relevé généré le ${issueDate} — ${expenses.length} ligne${expenses.length !== 1 ? "s" : ""}.
+    Relevé généré le ${issueDate} — ${visibleExpenses.length} ligne${visibleExpenses.length !== 1 ? "s" : ""}.
   </p>
 </body>
 </html>`;
@@ -527,17 +607,128 @@ export function SupplierExpensesTable() {
         </button>
       </div>
 
-      {error && <p className="text-[13px] text-red-600">{error}</p>}
+      <div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowProperties((v) => !v)}
+            className="flex items-center gap-2 rounded-[10px] border-2 border-[#0071e3] bg-white px-3 py-2 text-[13px] font-medium text-[#0071e3] transition hover:bg-[#0071e3]/5"
+          >
+            🏠 Choisir les biens ({selectedPropertyIds.length}/{allProperties.length})
+            <span aria-hidden className={`transition-transform ${showProperties ? "rotate-180" : ""}`}>
+              ▾
+            </span>
+          </button>
+          <span className="rounded-full bg-[#0071e3]/10 px-3 py-1.5 text-[13px] font-semibold text-[#0071e3]">
+            {matchingProperties.length} bien{matchingProperties.length !== 1 ? "s" : ""} sélectionné
+            {matchingProperties.length !== 1 ? "s" : ""} (après filtres)
+          </span>
+        </div>
+        {showProperties && (
+          <>
+            <div className="mt-2 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedPropertyIds(allProperties.map((p) => p.id))}
+                className="text-[12px] font-medium text-[#0071e3] hover:underline"
+              >
+                Tout sélectionner
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedPropertyIds([])}
+                className="text-[12px] font-medium text-[#0071e3] hover:underline"
+              >
+                Tout désélectionner
+              </button>
+            </div>
+            <div className="mt-1 grid max-h-56 grid-cols-2 gap-x-4 gap-y-1 overflow-y-auto rounded-[10px] border border-black/10 bg-white p-3 sm:grid-cols-3 md:grid-cols-4">
+              {allProperties.map((p) => (
+                <label key={p.id} className="flex items-center gap-1.5 text-[13px] text-[#1d1d1f]">
+                  <input
+                    type="checkbox"
+                    checked={selectedPropertyIds.includes(p.id)}
+                    onChange={() => toggleProperty(p.id)}
+                    className="h-3.5 w-3.5 rounded border-black/20 text-[#0071e3] focus:ring-[#0071e3]/40"
+                  />
+                  {p.reference}
+                </label>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
 
-      {expenses && expenses.length === 0 && !loading && !error && (
-        <p className="text-[13px] text-[#6e6e73]">Aucune dépense trouvée pour ce vendor sur cette période.</p>
+      {allTags.length > 0 && (
+        <div>
+          <span className="field-label">Tags</span>
+          <p className="mt-0.5 text-[11px] text-[#86868b]">Clic : inclure · reclic : exclure · reclic : neutre</p>
+          <div className="mt-1 flex flex-wrap gap-1">
+            {allTags.map((tag) => {
+              const mode = tagFilters[tag];
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => cycleTagFilter(tag)}
+                  title={
+                    mode === "include"
+                      ? "Inclus — clic pour exclure"
+                      : mode === "exclude"
+                        ? "Exclu — clic pour désactiver"
+                        : "Clic pour inclure"
+                  }
+                  className={`rounded-full border px-2.5 py-1 text-[13px] font-medium transition ${
+                    mode === "include"
+                      ? "border-[#0071e3] bg-[#0071e3] text-white"
+                      : mode === "exclude"
+                        ? "border-[#ff3b30] bg-[#ff3b30] text-white"
+                        : "border-black/10 bg-white text-[#1d1d1f] hover:bg-black/[0.04]"
+                  }`}
+                >
+                  {mode === "exclude" ? "− " : mode === "include" ? "+ " : ""}
+                  {tag}
+                </button>
+              );
+            })}
+          </div>
+        </div>
       )}
 
-      {expenses && expenses.length > 0 && !loading && (
+      <div>
+        <span className="field-label">Modèle de rémunération</span>
+        <div className="mt-1 flex flex-wrap gap-1">
+          {(Object.keys(RENT_TYPE_LABELS) as RentType[]).map((rentType) => {
+            const active = selectedRentTypes.includes(rentType);
+            return (
+              <button
+                key={rentType}
+                type="button"
+                onClick={() => toggleRentType(rentType)}
+                className={`rounded-full border px-2.5 py-1 text-[13px] font-medium transition ${
+                  active
+                    ? "border-[#0071e3] bg-[#0071e3] text-white"
+                    : "border-black/10 bg-white text-[#1d1d1f] hover:bg-black/[0.04]"
+                }`}
+              >
+                {RENT_TYPE_LABELS[rentType]}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {error && <p className="text-[13px] text-red-600">{error}</p>}
+
+      {visibleExpenses && visibleExpenses.length === 0 && !loading && !error && (
+        <p className="text-[13px] text-[#6e6e73]">Aucune dépense trouvée pour ce vendor sur cette période (avec ces filtres).</p>
+      )}
+
+      {visibleExpenses && visibleExpenses.length > 0 && !loading && (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
             <span className="rounded-full bg-[#0071e3]/10 px-3 py-1.5 text-[13px] font-semibold text-[#0071e3]">
-              {expenses.length} ligne{expenses.length !== 1 ? "s" : ""} sur {groupsByAccount.length} catégorie
+              {visibleExpenses.length} ligne{visibleExpenses.length !== 1 ? "s" : ""} sur {groupsByAccount.length} catégorie
               {groupsByAccount.length !== 1 ? "s" : ""} · {formatEuros(total / 100)}
             </span>
             <button type="button" onClick={exportStatementPdf} className="btn-secondary btn-sm ml-auto">
@@ -631,7 +822,7 @@ export function SupplierExpensesTable() {
                 <tfoot>
                   <tr className="border-t border-black/[0.08] bg-black/[0.015] font-semibold text-[#1d1d1f]">
                     <td className="py-1.5 pl-3 pr-2" colSpan={6}>
-                      Total ({expenses.length} ligne{expenses.length !== 1 ? "s" : ""} sur {groupsByAccount.length}{" "}
+                      Total ({visibleExpenses.length} ligne{visibleExpenses.length !== 1 ? "s" : ""} sur {groupsByAccount.length}{" "}
                       catégorie{groupsByAccount.length !== 1 ? "s" : ""})
                     </td>
                     <td className="py-1.5 pl-2 pr-3 text-right tabular-nums">{formatEuros(total / 100)}</td>
