@@ -134,12 +134,14 @@ export function CommSharingTable({ properties }: { properties: PropertyOption[] 
   const rowsWithBonus = useMemo(() => {
     if (!rows) return null;
     return rows.map((r) => {
-      // "8MOR" ou toute variante "Moret" (ex: quand le flat Monday a été
-      // écrasé par le nom du listing VRPlatform résolu via la réservation,
-      // voir route.ts — ce listing s'appelle "Moret", pas "8MOR") pointent
-      // vers le même bien : on normalise ici au code canonique "8MOR" pour
-      // que l'écran, l'export CSV et les descriptions soient cohérents.
-      const isMoret = r.flat != null && /(^8mor$|moret)/i.test(r.flat.trim());
+      // Tout flat commençant par "8MOR" (ex: "8MOR SB AC 001", une unité/
+      // sous-bail du même bien) ou toute variante "Moret" (ex: quand le
+      // flat Monday a été écrasé par le nom du listing VRPlatform résolu
+      // via la réservation, voir route.ts — ce listing s'appelle "Moret",
+      // pas "8MOR") pointent vers le même bien : on normalise ici au code
+      // canonique "8MOR" pour que l'écran, l'export CSV et les
+      // descriptions soient cohérents.
+      const isMoret = r.flat != null && /(^8mor|moret)/i.test(r.flat.trim());
       const flat = isMoret ? "8MOR" : r.flat;
       // 8MOR n'a pas (ou plus) de bonus_eci_percent configuré côté M.G.B —
       // toujours 50% pour ce bien, quoi que dise Supabase.
