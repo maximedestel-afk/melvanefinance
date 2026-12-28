@@ -134,10 +134,16 @@ export function CommSharingTable({ properties }: { properties: PropertyOption[] 
   const rowsWithBonus = useMemo(() => {
     if (!rows) return null;
     return rows.map((r) => {
-      const is8mor = r.flat?.trim().toLowerCase() === "8mor";
+      // "8MOR" ou toute variante "Moret" (ex: quand le flat Monday a été
+      // écrasé par le nom du listing VRPlatform résolu via la réservation,
+      // voir route.ts — ce listing s'appelle "Moret", pas "8MOR") pointent
+      // vers le même bien : on normalise ici au code canonique "8MOR" pour
+      // que l'écran, l'export CSV et les descriptions soient cohérents.
+      const isMoret = r.flat != null && /(^8mor$|moret)/i.test(r.flat.trim());
+      const flat = isMoret ? "8MOR" : r.flat;
       // 8MOR n'a pas (ou plus) de bonus_eci_percent configuré côté M.G.B —
       // toujours 50% pour ce bien, quoi que dise Supabase.
-      const bonusEciPercent = is8mor ? 50 : r.flat ? (bonusEciByReference.get(r.flat.trim().toLowerCase()) ?? null) : null;
+      const bonusEciPercent = isMoret ? 50 : flat ? (bonusEciByReference.get(flat.trim().toLowerCase()) ?? null) : null;
       const isEci = r.label != null && ECI_LABEL_PATTERN.test(r.label);
       // Base du partage = montant net après commission Stripe (colonne
       // Monday "Net après Stripe"), pas le Price brut — Price inclut la
@@ -146,9 +152,9 @@ export function CommSharingTable({ properties }: { properties: PropertyOption[] 
       // le brut plutôt que de perdre la ligne.
       const netBase = r.netAfterStripe ?? r.price;
       const amountDue = isEci && netBase != null && bonusEciPercent != null ? (netBase * bonusEciPercent) / 100 : null;
-      // La colonne Text Monday de 8MOR ne contient pas une vraie référence
-      // de réservation — ne pas l'afficher/exporter pour ce bien.
-      const reservationRef = is8mor ? null : r.reservationRef;
+      // La colonne Text Monday de 8MOR/Moret ne contient pas une vraie
+      // référence de réservation — ne pas l'afficher/exporter pour ce bien.
+      const reservationRef = isMoret ? null : r.reservationRef;
 
       // Même construction que l'export CSV (ligne Price = revenu manager,
       // ligne Montant dû = dépense prestataire), calculée une seule fois ici
@@ -156,10 +162,10 @@ export function CommSharingTable({ properties }: { properties: PropertyOption[] 
       // "déjà enregistré" (comparaison de description, voir
       // getRecordedEarlyCheckinDescriptions côté lib/vrplatform.ts).
       const ref = reservationRef ?? r.id;
-      const property = r.flat ?? "?";
+      const property = flat ?? "?";
       const dateLabel = formatDate(r.date);
       const isoDate = r.date ? r.date.slice(0, 10) : "";
-      const billIdBase = `${r.flat ?? r.id}-ECI-${r.id}`;
+      const billIdBase = `${flat ?? r.id}-ECI-${r.id}`;
       // r.name est "ECI" ou "ECI Refund" (annulation) — repris tel quel pour
       // que la description distingue les deux côté VRPlatform.
       const revenueDescription = reservationRef
@@ -173,6 +179,7 @@ export function CommSharingTable({ properties }: { properties: PropertyOption[] 
 
       return {
         ...r,
+        flat,
         reservationRef,
         bonusEciPercent,
         amountDue,
