@@ -134,11 +134,22 @@ export function SupplierExpensesTable({ properties: unsortedProperties }: { prop
     () => new Set(matchingProperties.flatMap((p) => [p.reference, ...p.extraVrplatformReferences])),
     [matchingProperties]
   );
+  // Toutes les références connues (biens + leurs alias), filtres ignorés —
+  // sert à distinguer "ce bien existe mais est filtré" de "ce listingRef ne
+  // correspond à aucun bien suivi côté Supabase" (ex: "8MOR", qui n'a pas
+  // de fiche propriété). Une ligne sans bien connu ne doit jamais être
+  // masquée silencieusement par le sélecteur de biens/tags.
+  const knownReferences = useMemo(
+    () => new Set(allProperties.flatMap((p) => [p.reference, ...p.extraVrplatformReferences])),
+    [allProperties]
+  );
 
   const visibleExpenses = useMemo(() => {
     if (!expenses) return null;
-    return expenses.filter((e) => e.listingRef == null || allowedReferences.has(e.listingRef));
-  }, [expenses, allowedReferences]);
+    return expenses.filter(
+      (e) => e.listingRef == null || allowedReferences.has(e.listingRef) || !knownReferences.has(e.listingRef)
+    );
+  }, [expenses, allowedReferences, knownReferences]);
 
   function toggleProperty(id: string) {
     setSelectedPropertyIds((prev) => (prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id]));
