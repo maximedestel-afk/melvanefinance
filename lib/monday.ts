@@ -70,6 +70,15 @@ export interface CommSharingRow {
   date: string | null;
   flat: string | null;
   price: number | null;
+  /** Commission prélevée par Stripe sur ce paiement (colonne Monday
+   * "Commission Stripe") — informatif, pas utilisé dans les calculs
+   * (netAfterStripe est déjà le montant après cette commission). */
+  commissionStripe: number | null;
+  /** Montant réellement perçu après commission Stripe (colonne Monday "Net
+   * après Stripe") — base du partage ECI depuis le mois où cette colonne
+   * existe ; null sur les mois antérieurs (colonne absente), où le calcul
+   * retombe sur `price` (brut). */
+  netAfterStripe: number | null;
   label: string | null;
   prestataire: string | null;
   billId: string | null;
@@ -95,6 +104,8 @@ const COLUMN_IDS = [
   "date4",
   "dropdown_mkykc1jr",
   "numeric_mkyk8m24",
+  "numeric_mmaftae3",
+  "numeric_mmaf7ye",
   "color_mm82d1af",
   "dropdown_mm82vtph",
   "pulse_id_mm82zajn",
@@ -102,10 +113,17 @@ const COLUMN_IDS = [
   "text_mkz7e6e8",
 ];
 
+function parseNumeric(text: string | null | undefined): number | null {
+  if (!text) return null;
+  const value = Number.parseFloat(text.replace(",", "."));
+  return Number.isFinite(value) ? value : null;
+}
+
 function toRow(item: { id: string; name: string; column_values: ColumnValue[] }): CommSharingRow {
   const byId = new Map(item.column_values.map((c) => [c.id, c.text]));
-  const priceText = byId.get("numeric_mkyk8m24");
-  const price = priceText ? Number.parseFloat(priceText.replace(",", ".")) : null;
+  const price = parseNumeric(byId.get("numeric_mkyk8m24"));
+  const commissionStripe = parseNumeric(byId.get("numeric_mmaftae3"));
+  const netAfterStripe = parseNumeric(byId.get("numeric_mmaf7ye"));
   // La référence de réservation (ex: "BC-6yOYYYY8l") est extraite de la
   // colonne "Text" (text_mkz7e6e8, "Résa BC-6yOYYYY8l · Stripe ... ·
   // arrivée ...") dans sa propre colonne Ref Resa — Name reste l'item.name
@@ -120,7 +138,9 @@ function toRow(item: { id: string; name: string; column_values: ColumnValue[] })
     reservationRef,
     date: byId.get("date4") ?? null,
     flat: byId.get("dropdown_mkykc1jr") ?? null,
-    price: price != null && Number.isFinite(price) ? price : null,
+    price,
+    commissionStripe,
+    netAfterStripe,
     label: byId.get("color_mm82d1af") ?? null,
     prestataire: byId.get("dropdown_mm82vtph") ?? null,
     billId: byId.get("pulse_id_mm82zajn") ?? null,

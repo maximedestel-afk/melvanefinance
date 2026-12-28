@@ -12,6 +12,8 @@ interface CommSharingRow {
   date: string | null;
   flat: string | null;
   price: number | null;
+  commissionStripe: number | null;
+  netAfterStripe: number | null;
   label: string | null;
   prestataire: string | null;
   billId: string | null;
@@ -137,7 +139,13 @@ export function CommSharingTable({ properties }: { properties: PropertyOption[] 
       // toujours 50% pour ce bien, quoi que dise Supabase.
       const bonusEciPercent = is8mor ? 50 : r.flat ? (bonusEciByReference.get(r.flat.trim().toLowerCase()) ?? null) : null;
       const isEci = r.label != null && ECI_LABEL_PATTERN.test(r.label);
-      const amountDue = isEci && r.price != null && bonusEciPercent != null ? (r.price * bonusEciPercent) / 100 : null;
+      // Base du partage = montant net après commission Stripe (colonne
+      // Monday "Net après Stripe"), pas le Price brut — Price inclut la
+      // commission Stripe que Melvane ne perçoit jamais. Sur les mois
+      // antérieurs à cette colonne (netAfterStripe absent), on retombe sur
+      // le brut plutôt que de perdre la ligne.
+      const netBase = r.netAfterStripe ?? r.price;
+      const amountDue = isEci && netBase != null && bonusEciPercent != null ? (netBase * bonusEciPercent) / 100 : null;
       // La colonne Text Monday de 8MOR ne contient pas une vraie référence
       // de réservation — ne pas l'afficher/exporter pour ce bien.
       const reservationRef = is8mor ? null : r.reservationRef;
@@ -168,6 +176,7 @@ export function CommSharingTable({ properties }: { properties: PropertyOption[] 
         reservationRef,
         bonusEciPercent,
         amountDue,
+        netBase,
         isoDate,
         billIdBase,
         revenueDescription,
@@ -251,11 +260,14 @@ export function CommSharingTable({ properties }: { properties: PropertyOption[] 
   /** Export VRPlatform "Expenses" — deux lignes par ligne Early Check-in
    * sélectionnée, toutes deux sur le compte Early Check-ins, Bill to Owner
    * FALSE (transaction manager/prestataire, le propriétaire n'est pas
-   * concerné) : le Price est le revenu du manager (garde le signe de
-   * amountDue, négatif pour un "ECI Refund"), le Montant dû (Bonus ECI) est
-   * la dépense payée au prestataire — toujours négatif (Math.abs), même sur
-   * un refund où amountDue est négatif : sinon -amountDue y redevient
-   * positif, ce qui ne représente pas une vraie somme à payer. */
+   * concerné) : le revenu du manager est le montant NET après commission
+   * Stripe (netBase — Price brut sur les mois sans colonne "Net après
+   * Stripe"), pas le Price, puisque la commission Stripe n'est jamais
+   * perçue par Melvane (garde le signe de amountDue, négatif pour un "ECI
+   * Refund"), le Montant dû (Bonus ECI) est la dépense payée au prestataire
+   * — toujours négatif (Math.abs), même sur un refund où amountDue est
+   * négatif : sinon -amountDue y redevient positif, ce qui ne représente
+   * pas une vraie somme à payer. */
   function exportExpensesCsv() {
     if (selectedEciRows.length === 0) return;
     const header = [
@@ -292,7 +304,7 @@ export function CommSharingTable({ properties }: { properties: PropertyOption[] 
         r.revenueDescription,
         "Early Check-ins",
         "FALSE",
-        r.price!.toFixed(2),
+        r.netBase!.toFixed(2),
         "",
         "",
       ]);
@@ -461,6 +473,8 @@ export function CommSharingTable({ properties }: { properties: PropertyOption[] 
                     <SortHeader label="Label" k="label" sortKey={sortKey} direction={direction} onSort={handleSort} />
                     <SortHeader label="Prestataire" k="prestataire" sortKey={sortKey} direction={direction} onSort={handleSort} />
                     <SortHeader label="Price" k="price" sortKey={sortKey} direction={direction} onSort={handleSort} align="right" />
+                    <th className="py-1.5 px-2 text-right text-[11px] font-medium text-[#86868b]">Commission Stripe</th>
+                    <th className="py-1.5 px-2 text-right text-[11px] font-medium text-[#86868b]">Net après Stripe</th>
                     <SortHeader
                       label="Bill to Owner"
                       k="billToOwner"
@@ -508,6 +522,12 @@ export function CommSharingTable({ properties }: { properties: PropertyOption[] 
                       <td className="py-1.5 px-2 text-right tabular-nums text-[#1d1d1f]">
                         {row.price != null ? formatEuros(row.price) : "—"}
                       </td>
+                      <td className="py-1.5 px-2 text-right tabular-nums text-[#6e6e73]">
+                        {row.commissionStripe != null ? formatEuros(row.commissionStripe) : "—"}
+                      </td>
+                      <td className="py-1.5 px-2 text-right tabular-nums text-[#1d1d1f]">
+                        {row.netAfterStripe != null ? formatEuros(row.netAfterStripe) : "—"}
+                      </td>
                       <td className="py-1.5 px-2 text-right text-[#1d1d1f]">{row.billToOwner ?? "—"}</td>
                       <td className="py-1.5 px-2 text-right tabular-nums text-[#6e6e73]">
                         {row.bonusEciPercent != null ? `${row.bonusEciPercent}%` : "—"}
@@ -533,6 +553,8 @@ export function CommSharingTable({ properties }: { properties: PropertyOption[] 
                       Total ({sortedRows.length} ligne{sortedRows.length !== 1 ? "s" : ""})
                     </td>
                     <td className="py-1.5 px-2 text-right tabular-nums">{formatEuros(total)}</td>
+                    <td className="py-1.5 px-2"></td>
+                    <td className="py-1.5 px-2"></td>
                     <td className="py-1.5 px-2"></td>
                     <td className="py-1.5 px-2"></td>
                     <td className="py-1.5 pl-2 pr-3 text-right tabular-nums">{formatEuros(totalDue)}</td>
