@@ -49,6 +49,12 @@ function loadSheetJs(): Promise<SheetJsStatic> {
  * Melvane OK, Text) est ignoré : pas d'équivalent côté VRPlatform. */
 const SOURCE_HEADERS = ["Name", "Date", "Flat", "Price", "Label", "Prestataire", "Bill ID", "Bill to Owner"] as const;
 
+/** Colonne optionnelle (absente des exports antérieurs à son ajout côté
+ * Monday) — montant réellement perçu après commission Stripe, qui prime
+ * sur "Price" (brut, commission Stripe incluse) quand elle est renseignée.
+ * Voir CommSharingTable.tsx, même logique côté lecture directe Monday. */
+const NET_AFTER_STRIPE_HEADER = "Net après Stripe";
+
 /** En-tête exact attendu par l'import "Expenses" de VRPlatform — l'ordre et
  * les libellés doivent correspondre au CSV que VRPlatform sait importer. */
 const TARGET_COLUMNS = [
@@ -210,20 +216,24 @@ function findHeaderRowIndex(parsed: string[][]): number {
 /** Excel peut formater un montant négatif sans afficher le signe moins
  * (mise en forme comptable du type "0;0", négatif indiqué seulement par du
  * rouge ou des parenthèses perdues en texte brut) — le texte formaté lu via
- * `raw:false` reproduit alors ce masquage. On relit la colonne "Price" dans
- * la grille de valeurs brutes (non formatées) pour récupérer le vrai signe. */
-function mergeRawPriceColumn(textRows: string[][], rawRows: (string | number)[][]): string[][] {
+ * `raw:false` reproduit alors ce masquage. On relit "Price" et "Net après
+ * Stripe" dans la grille de valeurs brutes (non formatées) pour récupérer
+ * le vrai signe. */
+function mergeRawNumericColumns(textRows: string[][], rawRows: (string | number)[][]): string[][] {
   if (textRows.length === 0) return textRows;
   const headerRowIndex = findHeaderRowIndex(textRows);
   const header = textRows[headerRowIndex].map((h) => h.trim());
-  const priceCol = header.indexOf("Price");
-  if (priceCol === -1) return textRows;
+  const colsToMerge = ["Price", NET_AFTER_STRIPE_HEADER]
+    .map((name) => header.indexOf(name))
+    .filter((idx) => idx !== -1);
+  if (colsToMerge.length === 0) return textRows;
   return textRows.map((row, i) => {
     if (i <= headerRowIndex) return row;
-    const rawValue = rawRows[i]?.[priceCol];
-    if (typeof rawValue !== "number" || !Number.isFinite(rawValue)) return row;
     const next = [...row];
-    next[priceCol] = String(rawValue);
+    for (const col of colsToMerge) {
+      const rawValue = rawRows[i]?.[col];
+      if (typeof rawValue === "number" && Number.isFinite(rawValue)) next[col] = String(rawValue);
+    }
     return next;
   });
 }
@@ -247,7 +257,10 @@ function buildTargetRows(sourceRows: string[][], headerIndex: Map<string, number
     lineDescription: get(row, "Name").trim(),
     expenseAccount: get(row, "Label").trim(),
     billToOwner: get(row, "Bill to Owner").trim() || "FALSE",
-    appliedAmount: get(row, "Price").trim(),
+    // "Net après Stripe" (montant réellement perçu, commission Stripe
+    // déjà déduite) prime sur "Price" (brut) quand la colonne existe et
+    // est renseignée — absente sur les exports antérieurs à son ajout.
+    appliedAmount: get(row, NET_AFTER_STRIPE_HEADER).trim() || get(row, "Price").trim(),
     markup: "",
     markupTax: "",
   }));
@@ -319,7 +332,7 @@ export function CsvConverterTable() {
         const parsedText = xlsx.utils.sheet_to_json(sheet, { header: 1, defval: "", raw: false, dateNF: "yyyy-mm-dd" });
         const parsedRaw = xlsx.utils.sheet_to_json(sheet, { header: 1, defval: "", raw: true });
         const textRows = parsedText.map((row) => row.map((cell) => String(cell ?? "")));
-        applyParsedRows(mergeRawPriceColumn(textRows, parsedRaw));
+        applyParsedRows(mergeRawNumericColumns(textRows, parsedRaw));
       } else {
         const text = await file.text();
         applyParsedRows(parseCsv(text));
