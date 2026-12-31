@@ -315,7 +315,7 @@ export function SupplierExpensesTable({ properties: unsortedProperties }: { prop
             .map(
               (line) => `
             <tr>
-              <td class="nowrap">${escapeHtml(line.description)}${
+              <td>${escapeHtml(line.description)}${
                 line.paymentReference ?? line.shortRef
                   ? ` <span class="muted">(${escapeHtml(line.paymentReference ?? line.shortRef ?? "")})</span>`
                   : ""
@@ -377,14 +377,22 @@ export function SupplierExpensesTable({ properties: unsortedProperties }: { prop
   .infobox div { flex: 1; }
   .infobox .label { font-size: 10px; letter-spacing: 0.04em; color: #86868b; text-transform: uppercase; }
   .infobox .value { font-size: 14px; font-weight: 600; margin-top: 2px; }
-  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  table { width: 100%; table-layout: fixed; border-collapse: collapse; margin-top: 8px; }
   thead th {
     text-align: left; font-size: 10px; letter-spacing: 0.04em; color: #86868b;
     text-transform: uppercase; padding: 0 12px 8px 0; border-bottom: 1px solid #e5e5ea;
   }
   thead th.num, td.num { text-align: right; }
-  td.nowrap, th.num { white-space: nowrap; }
-  tbody td { padding: 10px 12px 10px 0; border-bottom: 1px solid #f0f0f2; font-size: 13px; vertical-align: top; }
+  th.num, td.nowrap { white-space: nowrap; }
+  th:nth-child(1) { width: 42%; }
+  th:nth-child(2) { width: 16%; }
+  th:nth-child(3) { width: 14%; }
+  th:nth-child(4) { width: 14%; }
+  th:nth-child(5) { width: 14%; }
+  tbody td {
+    padding: 10px 12px 10px 0; border-bottom: 1px solid #f0f0f2; font-size: 13px;
+    vertical-align: top; overflow-wrap: break-word;
+  }
   tr.category td { background: rgba(0, 113, 227, 0.1); font-weight: 600; padding: 7px 10px; border-bottom: 1px solid #e5e5ea; }
   tr.category td:first-child { border-top-left-radius: 8px; border-bottom-left-radius: 8px; }
   tr.category td:last-child { border-top-right-radius: 8px; border-bottom-right-radius: 8px; }
@@ -410,7 +418,7 @@ export function SupplierExpensesTable({ properties: unsortedProperties }: { prop
   .footnote { margin-top: 48px; font-size: 11px; color: #86868b; line-height: 1.5; }
   @media print {
     body { padding: 0 32px; }
-    @page { margin: 24px; }
+    @page { size: portrait; margin: 24px; }
   }
 </style>
 </head>
