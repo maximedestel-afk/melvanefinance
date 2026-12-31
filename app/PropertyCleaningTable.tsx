@@ -734,20 +734,26 @@ export function PropertyCleaningTable({ properties: unsortedProperties }: { prop
     URL.revokeObjectURL(url);
   }
 
-  /** Reproduit exactement le tableau chargé à l'écran (mêmes colonnes
-   * visibles, même tri, mêmes valeurs via rowCellValue/totalCellValue) —
-   * une seule page, paysage et compact pour tenir même avec les 8 colonnes. */
+  // Colonnes du relevé PDF Ménages — volontairement réduites à l'identifiant
+  // du bien et aux deux champs "custom field" (prix et produit), sans égard
+  // aux colonnes affichées/masquées à l'écran (qui restent inchangées pour
+  // l'export CSV et le tableau chargé).
+  const PDF_COLUMNS: ColumnKey[] = ["reference", "customField", "productCustom"];
+
+  /** Relevé compact tenant sur une page, limité au bien, au prix ménage et
+   * au produit (champs custom field) — pas les colonnes Guesty ni la
+   * différence, qui restent des outils de réconciliation à l'écran. */
   function exportMenagePdf() {
     if (!sortedRows || sortedRows.length === 0) return;
     const issueDate = formatDate(todayIso());
 
-    const headerHtml = visibleColumns
+    const headerHtml = PDF_COLUMNS
       .map((c) => `<th${NUMERIC_COLUMNS.has(c) ? ' class="num"' : ""}>${escapeHtml(COLUMN_LABELS[c])}</th>`)
       .join("");
 
     const bodyHtml = sortedRows
       .map((row) => {
-        const cellsHtml = visibleColumns
+        const cellsHtml = PDF_COLUMNS
           .map((c) => {
             const value = rowCellValue(row, c);
             const diffClass = c === "diff" ? (row.diff == null ? "" : row.diff >= 0 ? " positive" : " negative") : "";
@@ -759,7 +765,7 @@ export function PropertyCleaningTable({ properties: unsortedProperties }: { prop
       .join("");
 
     const totalDiff = totals ? totals.productGuesty - totals.productCustom : 0;
-    const totalHtml = visibleColumns
+    const totalHtml = PDF_COLUMNS
       .map((c) => {
         const value = totalCellValue(c);
         const diffClass = c === "diff" ? (totalDiff >= 0 ? " positive" : " negative") : "";
@@ -812,7 +818,7 @@ export function PropertyCleaningTable({ properties: unsortedProperties }: { prop
   tfoot td.num.positive { color: #15803d; }
   tfoot td.num.negative { color: #c0392b; }
   .footnote { margin-top: 10px; font-size: 9px; color: #86868b; }
-  @page { size: landscape; margin: 14px; }
+  @page { margin: 14px; }
 </style>
 </head>
 <body>
