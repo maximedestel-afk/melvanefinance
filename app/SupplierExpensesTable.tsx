@@ -377,10 +377,10 @@ export function SupplierExpensesTable({ properties: unsortedProperties }: { prop
   .infobox div { flex: 1; }
   .infobox .label { font-size: 10px; letter-spacing: 0.04em; color: #86868b; text-transform: uppercase; }
   .infobox .value { font-size: 14px; font-weight: 600; margin-top: 2px; }
-  table { width: 100%; table-layout: fixed; border-collapse: collapse; margin-top: 8px; }
+  table { width: 100%; table-layout: fixed; border-collapse: collapse; margin-top: 6px; }
   thead th {
-    text-align: left; font-size: 10px; letter-spacing: 0.04em; color: #86868b;
-    text-transform: uppercase; padding: 0 12px 8px 0; border-bottom: 1px solid #e5e5ea;
+    text-align: left; font-size: 8px; letter-spacing: 0.04em; color: #86868b;
+    text-transform: uppercase; padding: 0 8px 5px 0; border-bottom: 1px solid #e5e5ea;
   }
   thead th.num, td.num { text-align: right; }
   th.num, td.nowrap { white-space: nowrap; }
@@ -390,14 +390,14 @@ export function SupplierExpensesTable({ properties: unsortedProperties }: { prop
   th:nth-child(4) { width: 14%; }
   th:nth-child(5) { width: 14%; }
   tbody td {
-    padding: 10px 12px 10px 0; border-bottom: 1px solid #f0f0f2; font-size: 13px;
+    padding: 4px 8px 4px 0; border-bottom: 1px solid #f0f0f2; font-size: 10px;
     vertical-align: top; overflow-wrap: break-word;
   }
-  tr.category td { background: rgba(0, 113, 227, 0.1); font-weight: 600; padding: 7px 10px; border-bottom: 1px solid #e5e5ea; }
-  tr.category td:first-child { border-top-left-radius: 8px; border-bottom-left-radius: 8px; }
-  tr.category td:last-child { border-top-right-radius: 8px; border-bottom-right-radius: 8px; }
-  tbody tr:not(.category) td:first-child, tbody tr:not(.category) td:nth-child(2) { padding-left: 10px; }
-  .muted { color: #86868b; font-size: 12px; }
+  tr.category td { background: rgba(0, 113, 227, 0.1); font-weight: 600; padding: 4px 8px; border-bottom: 1px solid #e5e5ea; }
+  tr.category td:first-child { border-top-left-radius: 6px; border-bottom-left-radius: 6px; }
+  tr.category td:last-child { border-top-right-radius: 6px; border-bottom-right-radius: 6px; }
+  tbody tr:not(.category) td:first-child, tbody tr:not(.category) td:nth-child(2) { padding-left: 8px; }
+  .muted { color: #86868b; font-size: 9px; }
   .status-paid { color: #15803d; font-weight: 600; }
   .status-unpaid { color: #b45309; font-weight: 600; }
   .status-partial { color: #6e6e73; font-weight: 600; }
