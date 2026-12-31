@@ -45,6 +45,11 @@ const ALL_COLUMNS: ColumnKey[] = [
   "diff",
 ];
 
+// Colonnes alignées à droite (nombres/montants) à l'écran — "reference" et
+// "dates" restent alignées à gauche. Sert au relevé PDF (exportMenagePdf),
+// qui doit reproduire exactement cet alignement.
+const NUMERIC_COLUMNS: Set<ColumnKey> = new Set(["count", "customField", "guesty", "productCustom", "productGuesty", "diff"]);
+
 const COLUMN_LABELS: Record<ColumnKey, string> = {
   reference: "Bien",
   count: "Check-out",
@@ -499,26 +504,29 @@ export function PropertyCleaningTable({ properties: unsortedProperties }: { prop
 
   const visibleColumns = ALL_COLUMNS.filter((c) => !hiddenColumns.has(c));
 
+  // Partagé entre l'export CSV et le PDF (exportMenagePdf) — même ligne de
+  // total que le tfoot affiché à l'écran, pour que les deux exports
+  // reproduisent exactement le tableau chargé.
+  function totalCellValue(col: ColumnKey): string {
+    if (!sortedRows || !totals) return "";
+    switch (col) {
+      case "reference":
+        return `Total (${sortedRows.length} bien${sortedRows.length !== 1 ? "s" : ""})`;
+      case "count":
+        return String(totals.checkoutCount);
+      case "productCustom":
+        return formatEuros(totals.productCustom);
+      case "productGuesty":
+        return formatEuros(totals.productGuesty);
+      case "diff":
+        return `${totals.productGuesty - totals.productCustom >= 0 ? "+" : ""}${formatEuros(totals.productGuesty - totals.productCustom)}`;
+      default:
+        return "";
+    }
+  }
+
   function exportCsv() {
     if (!sortedRows || sortedRows.length === 0) return;
-    const totalCellValue = (col: ColumnKey): string => {
-      if (!totals) return "";
-      switch (col) {
-        case "reference":
-          return `Total (${sortedRows.length} biens)`;
-        case "count":
-          return String(totals.checkoutCount);
-        case "productCustom":
-          return formatEuros(totals.productCustom);
-        case "productGuesty":
-          return formatEuros(totals.productGuesty);
-        case "diff":
-          return formatEuros(totals.productGuesty - totals.productCustom);
-        default:
-          return "";
-      }
-    };
-
     const rowsForCsv = [
       visibleColumns.map((c) => COLUMN_LABELS[c]),
       ...sortedRows.map((row) => visibleColumns.map((c) => rowCellValue(row, c))),
@@ -726,40 +734,36 @@ export function PropertyCleaningTable({ properties: unsortedProperties }: { prop
     URL.revokeObjectURL(url);
   }
 
-  /** Relevé PDF Ménages à partir de expenseRowsToExport (même filtre
-   * "exclure déjà enregistrés" que les autres exports) — une seule page,
-   * une ligne par appartement (listingReference) avec son prestataire, le
-   * nombre de ménages et le montant total, ouverte dans un nouvel onglet
-   * avec le dialogue d'impression du navigateur déjà lancé, même
-   * convention que le Relevé fournisseur PDF (SupplierExpensesTable.tsx). */
+  /** Reproduit exactement le tableau chargé à l'écran (mêmes colonnes
+   * visibles, même tri, mêmes valeurs via rowCellValue/totalCellValue) —
+   * une seule page, paysage et compact pour tenir même avec les 8 colonnes. */
   function exportMenagePdf() {
-    if (expenseRowsToExport.length === 0) return;
-
-    const groups = new Map<string, ExpenseRow[]>();
-    for (const r of expenseRowsToExport) {
-      const list = groups.get(r.listingReference);
-      if (list) list.push(r);
-      else groups.set(r.listingReference, [r]);
-    }
-    const sortedGroups = Array.from(groups.values())
-      .map((rows) => [...rows].sort((a, b) => a.checkoutDate.localeCompare(b.checkoutDate)))
-      .sort((a, b) => a[0].listingReference.localeCompare(b[0].listingReference, "fr"));
-
+    if (!sortedRows || sortedRows.length === 0) return;
     const issueDate = formatDate(todayIso());
-    const grandTotal = sortedGroups.reduce((sum, rows) => sum + rows.reduce((s, r) => s + r.amount, 0), 0);
-    const totalCount = sortedGroups.reduce((sum, rows) => sum + rows.length, 0);
 
-    const rowsHtml = sortedGroups
-      .map((rows) => {
-        const first = rows[0];
-        const total = rows.reduce((sum, r) => sum + r.amount, 0);
-        return `
-          <tr>
-            <td>${escapeHtml(first.listingReference)}</td>
-            <td>${escapeHtml(first.providerName)}</td>
-            <td class="num">${rows.length}</td>
-            <td class="num">${escapeHtml(formatEuros(total))}</td>
-          </tr>`;
+    const headerHtml = visibleColumns
+      .map((c) => `<th${NUMERIC_COLUMNS.has(c) ? ' class="num"' : ""}>${escapeHtml(COLUMN_LABELS[c])}</th>`)
+      .join("");
+
+    const bodyHtml = sortedRows
+      .map((row) => {
+        const cellsHtml = visibleColumns
+          .map((c) => {
+            const value = rowCellValue(row, c);
+            const diffClass = c === "diff" ? (row.diff == null ? "" : row.diff >= 0 ? " positive" : " negative") : "";
+            return `<td${NUMERIC_COLUMNS.has(c) ? ` class="num${diffClass}"` : ""}>${escapeHtml(value || "—")}</td>`;
+          })
+          .join("");
+        return `<tr>${cellsHtml}</tr>`;
+      })
+      .join("");
+
+    const totalDiff = totals ? totals.productGuesty - totals.productCustom : 0;
+    const totalHtml = visibleColumns
+      .map((c) => {
+        const value = totalCellValue(c);
+        const diffClass = c === "diff" ? (totalDiff >= 0 ? " positive" : " negative") : "";
+        return `<td${NUMERIC_COLUMNS.has(c) ? ` class="num${diffClass}"` : ""}>${escapeHtml(value)}</td>`;
       })
       .join("");
 
@@ -775,39 +779,40 @@ export function PropertyCleaningTable({ properties: unsortedProperties }: { prop
     color: #1d1d1f;
     margin: 0;
   }
-  .page { padding: 48px 56px; }
+  .page { padding: 20px 28px; }
   .header { display: flex; justify-content: space-between; align-items: flex-start; }
-  .logo { height: 44px; width: auto; }
-  .company { text-align: right; font-size: 12px; color: #6e6e73; line-height: 1.5; }
-  .company strong { color: #1d1d1f; font-size: 13px; }
-  h1 { font-size: 40px; font-weight: 700; margin: 40px 0 4px; }
-  .subtitle { color: #6e6e73; font-size: 14px; margin: 0 0 24px; }
+  .logo { height: 32px; width: auto; }
+  .company { text-align: right; font-size: 10px; color: #6e6e73; line-height: 1.4; }
+  .company strong { color: #1d1d1f; font-size: 11px; }
+  h1 { font-size: 22px; font-weight: 700; margin: 10px 0 2px; }
+  .subtitle { color: #6e6e73; font-size: 11px; margin: 0 0 10px; }
   .infobox {
-    display: flex; gap: 32px; background: #f5f5f7; border-radius: 12px;
-    padding: 16px 20px; margin-bottom: 28px;
+    display: flex; gap: 24px; background: #f5f5f7; border-radius: 8px;
+    padding: 8px 14px; margin-bottom: 10px;
   }
   .infobox div { flex: 1; }
-  .infobox .label { font-size: 10px; letter-spacing: 0.04em; color: #86868b; text-transform: uppercase; }
-  .infobox .value { font-size: 14px; font-weight: 600; margin-top: 2px; }
-  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  .infobox .label { font-size: 8px; letter-spacing: 0.04em; color: #86868b; text-transform: uppercase; }
+  .infobox .value { font-size: 12px; font-weight: 600; margin-top: 1px; }
+  table { width: 100%; border-collapse: collapse; }
   thead th {
-    text-align: left; font-size: 10px; letter-spacing: 0.04em; color: #86868b;
-    text-transform: uppercase; padding: 0 12px 8px 0; border-bottom: 1px solid #e5e5ea;
+    text-align: left; font-size: 8px; letter-spacing: 0.03em; color: #86868b;
+    text-transform: uppercase; padding: 0 8px 5px 0; border-bottom: 1px solid #e5e5ea;
   }
   thead th.num, td.num { text-align: right; }
-  td.nowrap, th.num { white-space: nowrap; }
-  tbody td { padding: 10px 12px 10px 0; border-bottom: 1px solid #f0f0f2; font-size: 13px; vertical-align: top; }
-  .line {
-    display: flex; justify-content: space-between; gap: 40px;
-    padding: 10px 0; font-size: 18px; font-weight: 700; border-top: 2px solid #1d1d1f;
+  tbody td {
+    padding: 4px 8px 4px 0; border-bottom: 1px solid #f0f0f2; font-size: 10px;
+    vertical-align: top; white-space: nowrap;
   }
-  .totals { margin-top: 20px; display: flex; justify-content: flex-end; }
-  .totals .line { width: 260px; }
-  .footnote { margin-top: 48px; font-size: 11px; color: #86868b; line-height: 1.5; }
-  @media print {
-    .page { padding: 0 32px; }
-    @page { margin: 24px; }
+  tbody tr:nth-child(even) { background: #fafafc; }
+  td.num.positive { color: #15803d; }
+  td.num.negative { color: #c0392b; }
+  tfoot td {
+    padding: 5px 8px 5px 0; border-top: 2px solid #1d1d1f; font-size: 10px; font-weight: 700;
   }
+  tfoot td.num.positive { color: #15803d; }
+  tfoot td.num.negative { color: #c0392b; }
+  .footnote { margin-top: 10px; font-size: 9px; color: #86868b; }
+  @page { size: landscape; margin: 14px; }
 </style>
 </head>
 <body>
@@ -816,9 +821,7 @@ export function PropertyCleaningTable({ properties: unsortedProperties }: { prop
       <img class="logo" src="${MELVANE_LOGO_DATA_URI}" alt="Melvane by Design" />
       <div class="company">
         <strong>Melvane by Design</strong><br />
-        20-22 Wenlock Road<br />
-        London N1 7GU, Royaume-Uni<br />
-        melvanebydesign@gmail.com
+        20-22 Wenlock Road, London N1 7GU, Royaume-Uni — melvanebydesign@gmail.com
       </div>
     </div>
 
@@ -828,27 +831,20 @@ export function PropertyCleaningTable({ properties: unsortedProperties }: { prop
     <div class="infobox">
       <div><div class="label">Période</div><div class="value">${escapeHtml(periodSummary)}</div></div>
       <div><div class="label">Date</div><div class="value">${escapeHtml(issueDate)}</div></div>
-      <div><div class="label">Appartements</div><div class="value">${sortedGroups.length}</div></div>
-      <div><div class="label">Ménages</div><div class="value">${totalCount}</div></div>
+      <div><div class="label">Biens</div><div class="value">${sortedRows.length}</div></div>
     </div>
 
     <table>
       <thead>
-        <tr>
-          <th>Bien</th>
-          <th>Prestataire</th>
-          <th class="num">Ménages</th>
-          <th class="num">Montant</th>
-        </tr>
+        <tr>${headerHtml}</tr>
       </thead>
       <tbody>
-        ${rowsHtml}
+        ${bodyHtml}
       </tbody>
+      <tfoot>
+        <tr>${totalHtml}</tr>
+      </tfoot>
     </table>
-
-    <div class="totals">
-      <div class="line"><span>Total</span><span>${escapeHtml(formatEuros(grandTotal))}</span></div>
-    </div>
 
     <p class="footnote">Relevé généré le ${issueDate}.</p>
   </div>
@@ -1221,8 +1217,8 @@ export function PropertyCleaningTable({ properties: unsortedProperties }: { prop
               <button
                 type="button"
                 onClick={exportMenagePdf}
-                disabled={expenseRowsToExport.length === 0}
-                title="Une page par prestataire et par mois, avec le détail des ménages et le total"
+                disabled={!sortedRows || sortedRows.length === 0}
+                title="Reproduit exactement le tableau chargé à l'écran (colonnes visibles, tri, total) sur une page"
                 className="btn-secondary btn-sm"
               >
                 Exporter (PDF)
