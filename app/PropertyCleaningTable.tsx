@@ -735,14 +735,15 @@ export function PropertyCleaningTable({ properties: unsortedProperties }: { prop
   }
 
   // Colonnes du relevé PDF Ménages — volontairement réduites à l'identifiant
-  // du bien et aux deux champs "custom field" (prix et produit), sans égard
-  // aux colonnes affichées/masquées à l'écran (qui restent inchangées pour
-  // l'export CSV et le tableau chargé).
-  const PDF_COLUMNS: ColumnKey[] = ["reference", "customField", "productCustom"];
+  // du bien, aux dates des ménages et aux deux champs "custom field" (prix
+  // et produit), sans égard aux colonnes affichées/masquées à l'écran (qui
+  // restent inchangées pour l'export CSV et le tableau chargé).
+  const PDF_COLUMNS: ColumnKey[] = ["reference", "dates", "customField", "productCustom"];
 
-  /** Relevé compact tenant sur une page, limité au bien, au prix ménage et
-   * au produit (champs custom field) — pas les colonnes Guesty ni la
-   * différence, qui restent des outils de réconciliation à l'écran. */
+  /** Relevé compact tenant sur une page, limité au bien, aux dates des
+   * ménages, au prix ménage et au produit (champs custom field) — pas les
+   * colonnes Guesty ni la différence, qui restent des outils de
+   * réconciliation à l'écran. */
   function exportMenagePdf() {
     if (!sortedRows || sortedRows.length === 0) return;
     const issueDate = formatDate(todayIso());
